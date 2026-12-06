@@ -1,654 +1,414 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  Sparkles, 
-  Brain, 
-  Zap, 
-  Layers, 
-  BarChart3, 
-  Clock3, 
-  Calendar, 
-  ChevronRight, 
-  Check, 
-  Shield, 
-  Scale, 
-  Play, 
-  Lock, 
-  Grid2X2, 
-  Timer, 
-  ArrowRight,
-  Star,
-  CheckCircle2,
-  HelpCircle,
-  Award
-} from 'lucide-react';
+import { ArrowRight, ChevronDown, ChevronUp, Sun, Moon, Check } from 'lucide-react';
 import { LegalModal } from './LegalModal';
+import { DemoRequestModal } from './DemoRequestModal';
+import { ThemePreference } from '../../types';
 
 interface LandingPageProps {
-  onStartAuth: (isLogin: boolean) => void;
+  theme: ThemePreference;
+  onToggleTheme: () => void;
+  onStartAuth: (tab: 'login' | 'signup' | 'activate') => void;
 }
 
-export const LandingPage: React.FC<LandingPageProps> = ({ onStartAuth }) => {
+const MODULES = [
+  {
+    index: '01.',
+    title: 'Tableau de bord & Focus',
+    summary:
+      'Suivez votre temps d’étude du jour, votre série active et vos révisions prioritaires. Lancez des sessions chronométrées 25/5, 50/10 ou personnalisées avec ambiance sonore ou Spotify.',
+    detail: 'Enregistrement automatique dans studySessions et attribution d’XP.',
+  },
+  {
+    index: '02.',
+    title: 'Projets, Matières & Modèles',
+    summary:
+      'Organisez vos unités d’enseignement avec objectif hebdomadaire en heures, tableau Kanban à quatre colonnes, vue liste filtrable et modèles clonables en un clic.',
+    detail: 'Colonnes À faire · En cours · En révision · Terminé / Maîtrisé.',
+  },
+  {
+    index: '03.',
+    title: 'Flashcards à répétition espacée',
+    summary:
+      'Créez vos paquets par matière avec prise en charge de formules et extraits de code. Planification SM-2 calculée sur quatre niveaux d’évaluation.',
+    detail: 'Raccourcis clavier et calcul automatique de la prochaine échéance.',
+  },
+  {
+    index: '04.',
+    title: 'Statistiques & Heatmap annuelle',
+    summary:
+      'Visualisez l’évolution quotidienne et hebdomadaire filtrable par matière, la répartition du temps investi et votre assiduité sur les 12 derniers mois.',
+    detail: 'Agrégation directe sur vos sessions et tâches enregistrées.',
+  },
+  {
+    index: '05.',
+    title: 'Classement, Historique & Sauvegardes',
+    summary:
+      'Comparez votre progression sur la semaine, le mois ou le classement général, consultez le journal horodaté et exportez vos données en JSON ou CSV.',
+    detail: 'Restauration d’instantanés Firestore et import JSON vérifié.',
+  },
+];
+
+const FAQ_ITEMS = [
+  {
+    q: 'Comment fonctionne l’accès à la démo Premium gratuite ?',
+    a: 'Cliquez sur « Demander une démo Premium gratuite » et indiquez votre nom, votre adresse e-mail et votre établissement. Un administrateur examine la demande, génère un code unique valable 7 jours et vous le transmet par e-mail. Ce code active le plan PREMIUM_DEMO pendant 14 jours.',
+  },
+  {
+    q: 'Existe-t-il une connexion démo instantanée sans compte ?',
+    a: 'Non. Pour garantir la persistance réelle de vos matières, sessions et flashcards dans Cloud Firestore, l’accès à EVO STUDY nécessite un compte vérifié ou l’activation d’un code démo approuvé.',
+  },
+  {
+    q: 'Puis-je récupérer et sauvegarder toutes mes données ?',
+    a: 'Oui. L’onglet Historique & Sauvegardes permet de créer des instantanés datés dans Firestore, de les restaurer en un clic, et d’exporter vos tâches, sessions et paquets aux formats JSON et CSV.',
+  },
+  {
+    q: 'Comment fonctionnent les rôles STUDENT, MODERATOR et ADMIN ?',
+    a: 'Chaque nouveau compte reçoit le rôle STUDENT. Les modérateurs valident la publication des modèles partagés, et les administrateurs examinent les demandes de démo Premium et gèrent les rôles depuis les Paramètres.',
+  },
+];
+
+export const LandingPage: React.FC<LandingPageProps> = ({ theme, onToggleTheme, onStartAuth }) => {
   const [legalModalType, setLegalModalType] = useState<'privacy' | 'terms' | null>(null);
-
-  // Active feature tab state for interactive preview
-  const [activeTeaserTab, setActiveTeaserTab] = useState<'matrix' | 'focus' | 'planner' | 'stats'>('matrix');
-
-  const containerVariants: any = {
-    hidden: { opacity: 0 },
-    visible: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.1,
-        delayChildren: 0.1
-      }
-    }
-  };
-
-  const itemVariants: any = {
-    hidden: { y: 20, opacity: 0 },
-    visible: {
-      y: 0,
-      opacity: 1,
-      transition: { duration: 0.6, ease: "easeOut" }
-    }
-  };
+  const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
+  const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
 
   return (
-    <div className="min-h-screen bg-[#060814] text-white overflow-hidden font-sans selection:bg-amber-400 selection:text-black">
-      {/* Dynamic Ambient Background Beams */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute top-[-20%] left-[-20%] w-[60%] h-[60%] bg-blue-500/10 rounded-full blur-[160px] animate-pulse duration-[8000ms]" />
-        <div className="absolute top-[40%] right-[-10%] w-[50%] h-[50%] bg-amber-400/5 rounded-full blur-[140px] animate-pulse duration-[12000ms]" />
-        <div className="absolute bottom-[-10%] left-[20%] w-[50%] h-[50%] bg-emerald-500/5 rounded-full blur-[150px] animate-pulse duration-[10000ms]" />
-        {/* Subtle grid pattern overlay */}
-        <div className="absolute inset-0 bg-[radial-gradient(#ffffff05_1px,transparent_1px)] [background-size:24px_24px] opacity-75" />
-      </div>
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC]">
+      {/* 3-Zone Top Bar Contract */}
+      <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
+          <a
+            href="#top"
+            className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
+          >
+            EVO STUDY
+          </a>
 
-      {/* 1. TOP NAVBAR */}
-      <header className="sticky top-0 z-40 bg-[#060814]/90 backdrop-blur-md border-b border-white/10 px-6 py-4">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 bg-amber-400/10 border border-amber-400/30 rounded-lg flex items-center justify-center text-amber-400">
-              <Sparkles size={18} className="fill-amber-400/20" />
-            </div>
-            <div>
-              <span className="font-serif text-2xl font-normal tracking-tight text-white">Evo</span>
-              <span className="text-[9px] font-mono block text-amber-400 uppercase tracking-widest leading-none">Études</span>
-            </div>
-          </div>
-
-          {/* Nav links (Desktop) */}
-          <nav className="hidden md:flex items-center gap-8 text-xs font-medium tracking-wider uppercase text-white/60">
-            <a href="#features" className="hover:text-white transition-colors">Fonctionnalités</a>
-            <a href="#preview" className="hover:text-white transition-colors">Aperçu Live</a>
-            <a href="#pricing" className="hover:text-white transition-colors">Premium</a>
-            <a href="#trust" className="hover:text-white transition-colors">Sécurité</a>
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+            <a href="#modules" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Modules
+            </a>
+            <a href="#workflow" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Fonctionnement
+            </a>
+            <a href="#acces" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Accès
+            </a>
+            <a href="#faq" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              FAQ
+            </a>
           </nav>
 
-          {/* CTAs */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 shrink-0">
             <button
-              onClick={() => onStartAuth(true)}
-              className="px-4 py-2 text-xs font-semibold uppercase tracking-wider text-white/80 hover:text-white transition-colors cursor-pointer"
+              type="button"
+              onClick={() => onStartAuth('login')}
+              className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              Se connecter
-            </button>
-            <button
-              onClick={() => onStartAuth(false)}
-              className="px-4 py-2.5 bg-amber-400 hover:bg-amber-500 text-black font-semibold text-xs uppercase tracking-wider rounded-lg border border-amber-400/30 transition-all active:scale-95 cursor-pointer"
-            >
-              S'inscrire ✨
+              Connexion
             </button>
           </div>
         </div>
       </header>
 
-      {/* 2. HERO SECTION */}
-      <section className="relative pt-16 pb-20 px-6 max-w-7xl mx-auto border-b border-white/10">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-          
-          {/* Hero Left Content */}
-          <motion.div 
-            className="lg:col-span-6 space-y-8"
-            initial="hidden"
-            animate="visible"
-            variants={containerVariants}
-          >
-            <motion.div variants={itemVariants} className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-amber-300 font-mono uppercase tracking-wide">
-              <Award size={14} className="fill-amber-400/20" /> Élu compagnon idéal d'études 2026
-            </motion.div>
-
-            <motion.h1 variants={itemVariants} className="font-serif text-4xl sm:text-5xl md:text-6xl font-normal tracking-tight leading-[1.08] text-white">
-              Reprenez le contrôle de vos <span className="italic text-amber-300">examens et devoirs.</span>
-            </motion.h1>
-
-            <motion.p variants={itemVariants} className="text-sm text-white/70 leading-relaxed max-w-lg font-sans">
-              Evo fusionne la rigueur scientifique de la matrice d'Eisenhower, la concentration des ondes binaurales et l'intelligence de planification par IA pour créer un emploi du temps 100% réaliste, adapté à vos contraintes.
-            </motion.p>
-
-            <motion.div variants={itemVariants} className="flex flex-col sm:flex-row gap-4 pt-2">
-              <button
-                onClick={() => onStartAuth(false)}
-                className="px-6 py-3.5 bg-amber-400 hover:bg-amber-500 text-black font-semibold text-xs uppercase tracking-wider rounded-lg flex items-center justify-center gap-2 border border-amber-400/30 active:scale-95 transition-all cursor-pointer"
-              >
-                Commencer gratuitement <ArrowRight size={16} strokeWidth={2.5} />
-              </button>
-              <button
-                onClick={() => {
-                  const el = document.getElementById('features');
-                  el?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="px-6 py-3.5 bg-white/5 hover:bg-white/10 text-white font-medium text-xs uppercase tracking-wider rounded-lg border border-white/10 flex items-center justify-center gap-2 transition-all cursor-pointer"
-              >
-                Découvrir l'App
-              </button>
-            </motion.div>
-
-            {/* Micro proof figures */}
-            <motion.div variants={itemVariants} className="grid grid-cols-3 gap-6 pt-6 border-t border-white/10">
-              <div>
-                <span className="block font-serif text-3xl font-normal text-white">4.9/5</span>
-                <span className="text-[10px] font-mono uppercase text-white/40 tracking-wider">Note étudiante</span>
-              </div>
-              <div>
-                <span className="block font-serif text-3xl font-normal text-white">+85%</span>
-                <span className="text-[10px] font-mono uppercase text-white/40 tracking-wider">De productivité</span>
-              </div>
-              <div>
-                <span className="block font-serif text-3xl font-normal text-white">0</span>
-                <span className="text-[10px] font-mono uppercase text-white/40 tracking-wider">Publicité Premium</span>
-              </div>
-            </motion.div>
-          </motion.div>
-
-          {/* Hero Right Visual: Mockup Previews */}
-          <motion.div 
-            className="lg:col-span-6 relative flex justify-center"
-            initial={{ opacity: 0, x: 30 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1], delay: 0.2 }}
-          >
-            {/* Simulated app panel */}
-            <div className="w-full max-w-lg bg-[#0e1324] border border-white/10 rounded-lg p-6 relative overflow-hidden">
-              {/* Header bar */}
-              <div className="flex items-center justify-between pb-4 border-b border-white/10 mb-6">
-                <div className="flex items-center gap-2">
-                  <div className="w-2.5 h-2.5 rounded-full bg-red-500/80" />
-                  <div className="w-2.5 h-2.5 rounded-full bg-yellow-500/80" />
-                  <div className="w-2.5 h-2.5 rounded-full bg-green-500/80" />
-                </div>
-                <div className="px-3 py-1 bg-white/5 border border-white/10 rounded-md text-[10px] font-mono text-white/40">
-                  https://app.evo.study/dashboard
-                </div>
-              </div>
-
-              {/* Layout body teaser */}
-              <div className="space-y-4">
-                {/* Simulated Wave Card */}
-                <div className="p-4 bg-white/[0.03] border border-white/10 rounded-lg flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 bg-amber-400/10 border border-amber-400/20 rounded-lg flex items-center justify-center text-amber-400">
-                      <Brain size={18} />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-semibold text-white">Ondes Binaurales Actives</h4>
-                      <p className="text-[9px] font-mono text-amber-300 uppercase tracking-wider">Mode Bêta : Concentration active</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <span className="w-1 h-3 bg-amber-400 rounded-full animate-bounce" />
-                    <span className="w-1 h-5 bg-amber-400 rounded-full animate-bounce delay-75" />
-                    <span className="w-1 h-2 bg-amber-400 rounded-full animate-bounce delay-150" />
-                  </div>
-                </div>
-
-                {/* Simulated Planning Schedule */}
-                <div className="p-4 bg-white/[0.03] border border-white/10 rounded-lg space-y-3">
-                  <div className="flex items-center justify-between text-xs font-semibold text-white/50 border-b border-white/10 pb-2">
-                    <span className="uppercase tracking-wider text-[9px] font-mono">Mon Planning Optimal</span>
-                    <span className="text-sky-400 text-[10px] flex items-center gap-1 font-mono"><Zap size={10} /> Assisté par IA</span>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="p-2.5 bg-red-500/10 border-l-2 border-red-500 rounded-r-lg flex items-center justify-between">
-                      <div>
-                        <span className="block text-xs font-medium text-white">Révision Mathématiques (Analyse)</span>
-                        <span className="text-[9px] text-white/40 font-mono">14h00 - 15h30 | Urgent & Important</span>
-                      </div>
-                      <span className="text-[9px] bg-red-500/20 text-red-300 font-mono px-2 py-0.5 rounded-md">Do First</span>
-                    </div>
-
-                    <div className="p-2.5 bg-sky-500/10 border-l-2 border-sky-500 rounded-r-lg flex items-center justify-between">
-                      <div>
-                        <span className="block text-xs font-medium text-white">Projet d'Informatique (Algorithme)</span>
-                        <span className="text-[9px] text-white/40 font-mono">16h00 - 17h30 | Important</span>
-                      </div>
-                      <span className="text-[9px] bg-sky-500/20 text-sky-300 font-mono px-2 py-0.5 rounded-md">Planifier</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Quick stats check */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="p-3.5 bg-white/[0.03] border border-white/10 rounded-lg text-center">
-                    <span className="text-[9px] font-mono text-white/40 uppercase tracking-widest block mb-1">Discipline d'étude</span>
-                    <span className="font-serif text-xl font-normal text-emerald-400">92%</span>
-                  </div>
-                  <div className="p-3.5 bg-white/[0.03] border border-white/10 rounded-lg text-center">
-                    <span className="text-[9px] font-mono text-white/40 uppercase tracking-widest block mb-1">Concentration active</span>
-                    <span className="font-serif text-xl font-normal text-sky-400">4.2 heures</span>
-                  </div>
-                </div>
-
-              </div>
-            </div>
-          </motion.div>
-        </div>
-      </section>
-
-      {/* 3. APP MODULES SHOWCASE (Features) */}
-      <section id="features" className="bg-[#0a0d1d] py-20 px-6 border-y border-white/10">
-        <div className="max-w-7xl mx-auto space-y-12">
-          <div className="text-center max-w-2xl mx-auto space-y-3">
-            <span className="text-xs font-mono text-amber-300 uppercase tracking-widest">Une méthode éprouvée pour réussir</span>
-            <h2 className="font-serif text-3xl sm:text-4xl font-normal tracking-tight text-white">Découvrez les 4 piliers d'Evo</h2>
-            <p className="text-xs text-white/60 leading-relaxed font-sans">
-              Nous avons éliminé tout superflu pour nous concentrer sur l'essentiel : organiser, concentrer, planifier et évaluer votre travail quotidien.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            {/* Card 1: Eisenhower */}
-            <div className="p-6 rounded-lg bg-[#0e1324] border border-white/10 hover:border-amber-400/30 transition-all duration-200">
-              <div className="p-3 w-10 h-10 bg-amber-400/10 border border-amber-400/20 text-amber-400 rounded-lg flex items-center justify-center mb-5">
-                <Grid2X2 size={20} />
-              </div>
-              <h3 className="font-serif text-lg font-normal text-white mb-2 tracking-tight">Matrice d'Eisenhower</h3>
-              <p className="text-xs text-white/50 leading-relaxed">
-                Priorisez vos tâches scolaires selon l'urgence et l'importance réelle. Éliminez la procrastination en sachant exactement quoi faire maintenant.
-              </p>
-            </div>
-
-            {/* Card 2: Pomodoro & Binaural */}
-            <div className="p-6 rounded-lg bg-[#0e1324] border border-white/10 hover:border-emerald-400/30 transition-all duration-200">
-              <div className="p-3 w-10 h-10 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-lg flex items-center justify-center mb-5">
-                <Brain size={20} />
-              </div>
-              <h3 className="font-serif text-lg font-normal text-white mb-2 tracking-tight">Ondes Binaurales</h3>
-              <p className="text-xs text-white/50 leading-relaxed">
-                Améliorez votre attention grâce à des générateurs d'ondes Alpha (détente), Bêta (concentration) et Thêta (créativité), combinés à un filtre antibruit rose.
-              </p>
-            </div>
-
-            {/* Card 3: Smart Planning */}
-            <div className="p-6 rounded-lg bg-[#0e1324] border border-white/10 hover:border-sky-400/30 transition-all duration-200">
-              <div className="p-3 w-10 h-10 bg-sky-500/10 border border-sky-500/20 text-sky-400 rounded-lg flex items-center justify-center mb-5">
-                <Calendar size={20} />
-              </div>
-              <h3 className="font-serif text-lg font-normal text-white mb-2 tracking-tight">Planning par l'IA</h3>
-              <p className="text-xs text-white/50 leading-relaxed">
-                L'assistant IA de Google (Gemini) construit un emploi du temps intelligent qui contourne automatiquement vos heures de cours et vos indisponibilités.
-              </p>
-            </div>
-
-            {/* Card 4: Progress Tracking */}
-            <div className="p-6 rounded-lg bg-[#0e1324] border border-white/10 hover:border-indigo-400/30 transition-all duration-200">
-              <div className="p-3 w-10 h-10 bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 rounded-lg flex items-center justify-center mb-5">
-                <BarChart3 size={20} />
-              </div>
-              <h3 className="font-serif text-lg font-normal text-white mb-2 tracking-tight">Statistiques de Session</h3>
-              <p className="text-xs text-white/50 leading-relaxed">
-                Analysez votre régularité, mesurez votre focus, gardez un œil sur votre assiduité et comprenez où va réellement votre temps de travail.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 4. INTERACTIVE TAB TEASER PREVIEW */}
-      <section id="preview" className="py-20 px-6 max-w-7xl mx-auto space-y-10">
-        <div className="text-center max-w-2xl mx-auto space-y-3">
-          <span className="text-xs font-mono text-amber-300 uppercase tracking-widest">Aperçu interactif</span>
-          <h2 className="font-serif text-3xl font-normal tracking-tight text-white">À quoi ressemble votre nouvel espace de travail ?</h2>
-        </div>
-
-        {/* Tab selectors */}
-        <div className="flex flex-wrap justify-center gap-2 max-w-xl mx-auto bg-white/5 p-1.5 rounded-lg border border-white/10">
-          <button
-            onClick={() => setActiveTeaserTab('matrix')}
-            className={`px-4 py-2 rounded-md text-xs font-medium transition-all uppercase tracking-wider flex items-center gap-2 cursor-pointer ${activeTeaserTab === 'matrix' ? 'bg-amber-400 text-black font-semibold' : 'opacity-60 hover:opacity-100 text-white'}`}
-          >
-            <Grid2X2 size={14} /> Matrice
-          </button>
-          <button
-            onClick={() => setActiveTeaserTab('focus')}
-            className={`px-4 py-2 rounded-md text-xs font-medium transition-all uppercase tracking-wider flex items-center gap-2 cursor-pointer ${activeTeaserTab === 'focus' ? 'bg-amber-400 text-black font-semibold' : 'opacity-60 hover:opacity-100 text-white'}`}
-          >
-            <Brain size={14} /> Ondes & Focus
-          </button>
-          <button
-            onClick={() => setActiveTeaserTab('planner')}
-            className={`px-4 py-2 rounded-md text-xs font-medium transition-all uppercase tracking-wider flex items-center gap-2 cursor-pointer ${activeTeaserTab === 'planner' ? 'bg-amber-400 text-black font-semibold' : 'opacity-60 hover:opacity-100 text-white'}`}
-          >
-            <Calendar size={14} /> Planning IA
-          </button>
-          <button
-            onClick={() => setActiveTeaserTab('stats')}
-            className={`px-4 py-2 rounded-md text-xs font-medium transition-all uppercase tracking-wider flex items-center gap-2 cursor-pointer ${activeTeaserTab === 'stats' ? 'bg-amber-400 text-black font-semibold' : 'opacity-60 hover:opacity-100 text-white'}`}
-          >
-            <BarChart3 size={14} /> Suivi
-          </button>
-        </div>
-
-        {/* Dynamic teaser output container */}
-        <div className="w-full max-w-4xl mx-auto bg-[#0a0d1d] border border-white/10 rounded-lg p-6 md:p-10 relative min-h-[380px] flex flex-col justify-between">
-          <AnimatePresence mode="wait">
-            {activeTeaserTab === 'matrix' && (
-              <motion.div 
-                key="teaser-matrix"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                transition={{ duration: 0.2 }}
-                className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center"
-              >
-                <div className="space-y-4">
-                  <span className="text-[10px] font-mono text-red-300 uppercase tracking-widest bg-red-500/10 border border-red-500/20 px-2.5 py-1 rounded-md">Méthode Eisenhower</span>
-                  <h3 className="font-serif text-2xl font-normal text-white tracking-tight">La clarté absolue au service de votre productivité</h3>
-                  <p className="text-xs text-white/60 leading-relaxed font-sans">
-                    Triez vos tâches instantanément dans nos 4 quadrants dynamiques : "Faire d'abord" (urgent et important), "Planifier" (important mais non urgent), "Déléguer" et "Éliminer".
-                  </p>
-                  <ul className="space-y-2 font-mono text-xs text-white/70 pt-2 border-t border-white/10">
-                    <li className="flex items-center gap-2"><CheckCircle2 size={15} className="text-red-400" /> Tri automatique selon vos échéances</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 size={15} className="text-red-400" /> Interface fluide de drag-and-drop</li>
-                  </ul>
-                </div>
-                <div className="bg-[#0e1324] p-5 rounded-lg border border-white/10 grid grid-cols-2 gap-3">
-                  <div className="bg-red-500/10 p-3 rounded-lg border border-red-500/20 text-center space-y-1">
-                    <span className="text-[9px] font-mono uppercase tracking-wider text-red-400 block">1. DO FIRST</span>
-                    <span className="block text-xs font-semibold text-white">Examen de Demain 🚨</span>
-                  </div>
-                  <div className="bg-sky-500/10 p-3 rounded-lg border border-sky-500/20 text-center space-y-1">
-                    <span className="text-[9px] font-mono uppercase tracking-wider text-sky-400 block">2. SCHEDULE</span>
-                    <span className="block text-xs font-semibold text-white">Fiches de Lecture</span>
-                  </div>
-                  <div className="bg-white/5 p-3 rounded-lg border border-white/10 text-center space-y-1">
-                    <span className="text-[9px] font-mono uppercase tracking-wider text-white/40 block">3. DELEGATE</span>
-                    <span className="block text-xs font-medium text-white/60">Emails de Groupe</span>
-                  </div>
-                  <div className="bg-white/5 p-3 rounded-lg border border-white/10 text-center opacity-40 space-y-1">
-                    <span className="text-[9px] font-mono uppercase tracking-wider block">4. ELIMINATE</span>
-                    <span className="block text-xs">Réseaux sociaux</span>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-
-            {activeTeaserTab === 'focus' && (
-              <motion.div 
-                key="teaser-focus"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                transition={{ duration: 0.2 }}
-                className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center"
-              >
-                <div className="space-y-4">
-                  <span className="text-[10px] font-mono text-emerald-300 uppercase tracking-widest bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-md">Intégration Sonore Avancée</span>
-                  <h3 className="font-serif text-2xl font-normal text-white tracking-tight">Bloquez les distractions avec un cocon acoustique</h3>
-                  <p className="text-xs text-white/60 leading-relaxed font-sans">
-                    Optimisez votre concentration avec notre lecteur de concentration. Choisissez des ondes cérébrales calibrées (Alpha pour assimiler, Bêta pour la logique, Thêta pour la création).
-                  </p>
-                  <ul className="space-y-2 font-mono text-xs text-white/70 pt-2 border-t border-white/10">
-                    <li className="flex items-center gap-2"><CheckCircle2 size={15} className="text-emerald-400" /> Calibration en temps réel</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 size={15} className="text-emerald-400" /> Filtre antibruit de fond</li>
-                  </ul>
-                </div>
-                <div className="bg-[#0e1324] p-6 rounded-lg border border-white/10 space-y-5 text-center">
-                  <div className="font-serif text-3xl font-normal text-emerald-400 tracking-tight">
-                    25:00
-                  </div>
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-mono text-white/50">
-                      <span>Vibrations Solfeggio (528 Hz)</span>
-                      <span className="text-emerald-400">75%</span>
-                    </div>
-                    <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden border border-white/10">
-                      <div className="w-[75%] h-full bg-emerald-400" />
-                    </div>
-                  </div>
-                  <div className="flex justify-center">
-                    <span className="px-3 py-1 bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 rounded-md text-[10px] font-mono uppercase tracking-wider">🧘 Ondes Alpha Actives</span>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-
-            {activeTeaserTab === 'planner' && (
-              <motion.div 
-                key="teaser-planner"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                transition={{ duration: 0.2 }}
-                className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center"
-              >
-                <div className="space-y-4">
-                  <span className="text-[10px] font-mono text-sky-300 uppercase tracking-widest bg-sky-500/10 border border-sky-500/20 px-2.5 py-1 rounded-md">Assistant IA Gemini</span>
-                  <h3 className="font-serif text-2xl font-normal text-white tracking-tight">Votre planning d'études optimisé en 2 secondes</h3>
-                  <p className="text-xs text-white/60 leading-relaxed font-sans">
-                    Evo prend en compte votre vie d'étudiant : heures de cours, rendez-vous personnels ou sportifs. Notre assistant intelligent analyse ces contraintes.
-                  </p>
-                  <ul className="space-y-2 font-mono text-xs text-white/70 pt-2 border-t border-white/10">
-                    <li className="flex items-center gap-2"><CheckCircle2 size={15} className="text-sky-400" /> Analyse des indisponibilités d'agenda</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 size={15} className="text-sky-400" /> Synchronisation Google Calendar</li>
-                  </ul>
-                </div>
-                <div className="bg-[#0e1324] p-5 rounded-lg border border-white/10 space-y-3">
-                  <div className="flex justify-between items-center text-xs font-mono border-b border-white/10 pb-2">
-                    <span className="text-white/50 uppercase text-[9px] tracking-widest">Calcul de l'Algorithme</span>
-                    <span className="text-emerald-400 text-[10px]">● Optimal</span>
-                  </div>
-                  <div className="p-2.5 bg-white/5 border border-white/10 rounded-lg flex items-center justify-between text-xs text-white/80 font-mono">
-                    <span>Créneaux libres détectés</span>
-                    <span className="text-amber-300">14h00</span>
-                  </div>
-                  <div className="p-2.5 bg-white/5 border border-white/10 rounded-lg flex items-center justify-between text-xs text-white/80 font-mono">
-                    <span>Tâches réparties à caler</span>
-                    <span className="text-sky-300">4 devoirs</span>
-                  </div>
-                  <button className="w-full py-2.5 bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 rounded-lg text-xs font-mono uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer">
-                    <Sparkles size={14} /> Lancer le calcul IA
-                  </button>
-                </div>
-              </motion.div>
-            )}
-
-            {activeTeaserTab === 'stats' && (
-              <motion.div 
-                key="teaser-stats"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                transition={{ duration: 0.2 }}
-                className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center"
-              >
-                <div className="space-y-4">
-                  <span className="text-[10px] font-mono text-indigo-300 uppercase tracking-widest bg-indigo-500/10 border border-indigo-500/20 px-2.5 py-1 rounded-md">Progression Analytique</span>
-                  <h3 className="font-serif text-2xl font-normal text-white tracking-tight">Visualisez l'effort, célébrez la régularité</h3>
-                  <p className="text-xs text-white/60 leading-relaxed font-sans">
-                    Un tableau de bord complet pour analyser votre parcours. Suivez vos sessions d'études et vos pics de concentration réels.
-                  </p>
-                  <ul className="space-y-2 font-mono text-xs text-white/70 pt-2 border-t border-white/10">
-                    <li className="flex items-center gap-2"><CheckCircle2 size={15} className="text-indigo-400" /> Graphique d'efficience d'Eisenhower</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 size={15} className="text-indigo-400" /> Analyseurs de temps et de régularité</li>
-                  </ul>
-                </div>
-                <div className="bg-[#0e1324] p-5 rounded-lg border border-white/10 text-center space-y-3">
-                  <span className="text-[10px] font-mono uppercase tracking-widest text-white/40 block">Historique d'Effort</span>
-                  <div className="h-20 flex items-end justify-center gap-2 pt-2">
-                    <div className="w-7 bg-indigo-500/25 h-[40%] rounded-t text-[9px] font-mono pb-1 text-white/40">Lun</div>
-                    <div className="w-7 bg-indigo-500/40 h-[65%] rounded-t text-[9px] font-mono pb-1 text-white/50">Mar</div>
-                    <div className="w-7 bg-indigo-500/65 h-[80%] rounded-t text-[9px] font-mono pb-1 text-white/60">Mer</div>
-                    <div className="w-7 bg-amber-400 h-full rounded-t text-[9px] font-mono font-bold pb-1 text-black">Jeu</div>
-                    <div className="w-7 bg-indigo-500/80 h-[90%] rounded-t text-[9px] font-mono pb-1 text-white/80">Ven</div>
-                  </div>
-                  <span className="text-[10px] font-mono text-amber-300 block pt-1 border-t border-white/10">Record de focus : Jeudi (+5.5h)</span>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </section>
-
-      {/* 5. PRICING & OFFER DETAILS */}
-      <section id="pricing" className="bg-[#0a0d1d] py-20 px-6 border-t border-white/10">
-        <div className="max-w-7xl mx-auto space-y-12">
-          <div className="text-center max-w-2xl mx-auto space-y-3">
-            <span className="text-xs font-mono text-amber-300 uppercase tracking-widest">Tarification Transparente</span>
-            <h2 className="font-serif text-3xl font-normal tracking-tight text-white">Deux formules simples pour deux profils d'études</h2>
-            <p className="text-xs text-white/60 leading-relaxed font-sans">
-              Commencez à organiser vos cours gratuitement dès aujourd'hui ou passez à l'étape supérieure.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-4xl mx-auto">
-            {/* Plan 1: Free */}
-            <div className="p-8 rounded-lg bg-[#0e1324] border border-white/10 relative flex flex-col justify-between space-y-6">
-              <div className="space-y-4">
-                <span className="text-xs font-mono text-white/50 uppercase tracking-widest block">Compte Classique</span>
-                <h3 className="font-serif text-3xl font-normal text-white">0.00$ <span className="text-xs font-mono text-white/40">/ à vie</span></h3>
-                <p className="text-xs text-white/50 leading-relaxed font-sans">
-                  L'essentiel pour organiser vos examens et devoirs avec une structure claire et méthodique.
-                </p>
-                <div className="border-t border-white/10 pt-5 space-y-2.5 text-xs text-white/70 font-sans">
-                  <div className="flex items-center gap-2"><Check size={14} className="text-amber-400" /> Matrice d'Eisenhower complète</div>
-                  <div className="flex items-center gap-2"><Check size={14} className="text-amber-400" /> Minuteur Pomodoro basique</div>
-                  <div className="flex items-center gap-2"><Check size={14} className="text-amber-400" /> Planning classique</div>
-                  <div className="flex items-center gap-2"><Check size={14} className="text-amber-400" /> 1 Playlist d'Ambiance</div>
-                </div>
-              </div>
-              <button
-                onClick={() => onStartAuth(false)}
-                className="w-full py-3 bg-white/5 hover:bg-white/10 text-white font-medium text-xs uppercase tracking-wider rounded-lg border border-white/10 transition-all cursor-pointer"
-              >
-                Commencer gratuitement
-              </button>
-            </div>
-
-            {/* Plan 2: Premium */}
-            <div className="p-8 rounded-lg bg-[#111831] border border-amber-400/80 relative flex flex-col justify-between space-y-6">
-              <div className="absolute top-0 right-0 bg-amber-400 text-black font-semibold text-[9px] font-mono uppercase tracking-wider px-3 py-1 rounded-bl-lg">
-                Recommandé ✨
-              </div>
-              
-              <div className="space-y-4">
-                <span className="text-xs font-mono text-amber-300 uppercase tracking-widest block">Formule Premium</span>
-                <h3 className="font-serif text-3xl font-normal text-amber-300">4.99$ <span className="text-xs font-mono text-white/40">/ unique</span></h3>
-                <p className="text-xs text-white/50 leading-relaxed font-sans">
-                  Idéal pour les étudiants ambitieux souhaitant automatiser leur organisation scolaire.
-                </p>
-                <div className="border-t border-white/10 pt-5 space-y-2.5 text-xs text-white/70 font-sans">
-                  <div className="flex items-center gap-2"><Check size={14} className="text-amber-400" /> <strong>Planning 100% assisté par IA (Gemini)</strong></div>
-                  <div className="flex items-center gap-2"><Check size={14} className="text-amber-400" /> <strong>Générateur complet d'Ondes Binaurales</strong></div>
-                  <div className="flex items-center gap-2"><Check size={14} className="text-amber-400" /> Synchronisation Google Calendar</div>
-                  <div className="flex items-center gap-2"><Check size={14} className="text-amber-400" /> <strong>Zéro distraction publicitaire</strong></div>
-                </div>
-              </div>
-              <button
-                onClick={() => onStartAuth(false)}
-                className="w-full py-3 bg-amber-400 hover:bg-amber-500 text-black font-semibold text-xs uppercase tracking-wider rounded-lg border border-amber-400/30 transition-all cursor-pointer"
-              >
-                Débloquer EVO Premium 🚀
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 6. TRUST & SECURITY */}
-      <section id="trust" className="py-20 px-6 max-w-7xl mx-auto space-y-12">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-10 items-center">
-          <div className="space-y-5">
-            <span className="text-xs font-mono text-amber-300 uppercase tracking-widest flex items-center gap-1.5">
-              <Shield size={14} /> Sécurité Académique
-            </span>
-            <h2 className="font-serif text-3xl font-normal tracking-tight text-white">Vos devoirs et cours sont en lieu sûr</h2>
-            <p className="text-xs text-white/60 leading-relaxed font-sans">
-              Nous croyons en un écosystème étudiant transparent et vertueux. Evo est construit sur des serveurs sécurisés et respecte la législation sur la protection des données (RGPD).
-            </p>
-            <div className="grid grid-cols-2 gap-6 pt-3 border-t border-white/10 text-xs">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-white">Chiffrement Complet</h4>
-                <p className="text-white/50 text-[11px] leading-relaxed">Toutes vos données sont chiffrées au repos.</p>
-              </div>
-              <div className="space-y-1">
-                <h4 className="font-semibold text-white">Contrôle Total</h4>
-                <p className="text-white/50 text-[11px] leading-relaxed">Supprimez vos données d'un seul clic.</p>
-              </div>
-            </div>
-          </div>
-          <div className="bg-[#0e1324] p-8 rounded-lg border border-white/10 space-y-5 relative overflow-hidden">
-            <h3 className="font-serif text-xl font-normal text-white">Un écosystème responsable</h3>
-            <p className="text-xs text-white/60 leading-relaxed font-sans">
-              Nous limitons l'utilisation de traceurs tiers. Seuls les services requis pour l'authentification sécurisée (Firebase Auth) et la sauvegarde cryptée (Firestore) sont intégrés.
-            </p>
-            <div className="flex gap-4 pt-2 border-t border-white/10">
-              <button
-                onClick={() => setLegalModalType('privacy')}
-                className="text-xs font-mono text-amber-300 hover:underline flex items-center gap-1 cursor-pointer"
-              >
-                <Shield size={12} /> Confidentialité
-              </button>
-              <button
-                onClick={() => setLegalModalType('terms')}
-                className="text-xs font-mono text-amber-300 hover:underline flex items-center gap-1 cursor-pointer"
-              >
-                <Scale size={12} /> Conditions
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 7. FOOTER */}
-      <footer className="border-t border-white/5 bg-[#03050c] py-12 px-6">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-6 text-xs text-white/40">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 bg-amber-400/10 text-amber-400 rounded-lg flex items-center justify-center font-black">
-              E
-            </div>
-            <span>© 2026 Evo Study Inc. Tous droits réservés.</span>
-          </div>
-
-          <div className="flex items-center gap-6">
-            <button 
-              onClick={() => setLegalModalType('privacy')}
-              className="hover:text-white transition-colors cursor-pointer"
+      <main id="top" className="max-w-6xl mx-auto px-6">
+        {/* Hero */}
+        <section className="py-16 md:py-20 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex justify-end mb-6">
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
             >
-              Confidentialité & Sécurité
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              {theme === 'dark' ? 'Thème clair' : 'Thème sombre'}
             </button>
-            <button 
-              onClick={() => setLegalModalType('terms')}
-              className="hover:text-white transition-colors cursor-pointer"
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+            <div className="lg:col-span-7 space-y-6">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Plateforme académique · Synchronisation Firebase · Répétition espacée SM-2
+              </p>
+              <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-[1.12] [text-wrap:balance]">
+                Organisez vos matières, révisions et sessions de travail sans distraction.
+              </h1>
+              <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                EVO STUDY rassemble dans un espace de travail structuré votre suivi de tâches Kanban, vos
+                chronomètres Focus, vos flashcards à répétition espacée et vos sauvegardes cloud portables.
+              </p>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => onStartAuth('login')}
+                  className="px-5 py-2.5 rounded-md text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Connexion <ArrowRight size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsDemoModalOpen(true)}
+                  className="px-5 py-2.5 rounded-md text-sm font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Demander une démo Premium gratuite
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStartAuth('activate')}
+                  className="px-4 py-2.5 rounded-md text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:underline transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Activer un code démo
+                </button>
+              </div>
+            </div>
+
+            {/* Structured Workspace Preview */}
+            <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Aperçu de l’espace de travail
+                </span>
+                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  Focus · 25:00
+                </span>
+              </div>
+              <div className="p-5 space-y-4">
+                <div className="grid grid-cols-3 gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Étude du jour</p>
+                    <p className="font-mono tabular-nums text-lg font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                      2h 15m
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Cartes dues</p>
+                    <p className="font-mono tabular-nums text-lg font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                      18
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Série</p>
+                    <p className="font-mono tabular-nums text-lg font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                      6 j
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Tâches actives par matière
+                  </p>
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md">
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                      <div>
+                        <p className="font-medium text-slate-900 dark:text-slate-100">
+                          Analyse réelle — Chapitre 4
+                        </p>
+                        <p className="text-slate-500 dark:text-slate-400">Mathématiques · Haute priorité</p>
+                      </div>
+                      <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">45 min</span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                      <div>
+                        <p className="font-medium text-slate-900 dark:text-slate-100">
+                          Fiches structures de graphes
+                        </p>
+                        <p className="text-slate-500 dark:text-slate-400">Algorithmique · En révision</p>
+                      </div>
+                      <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">30 min</span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                      <div>
+                        <p className="font-medium text-slate-900 dark:text-slate-100">
+                          Paquet droit administratif
+                        </p>
+                        <p className="text-slate-500 dark:text-slate-400">Droit public · Flashcards SM-2</p>
+                      </div>
+                      <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">12 cartes</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Modules Section */}
+        <section id="modules" className="py-16 border-b border-slate-200 dark:border-slate-800 space-y-8">
+          <div className="max-w-2xl space-y-2">
+            <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              Modules intégrés et persistés en base de données
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Chaque module synchronise vos modifications en temps réel avec Cloud Firestore et alimente votre
+              historique d’activité.
+            </p>
+          </div>
+
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900">
+            {MODULES.map((m) => (
+              <div key={m.index} className="p-6 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                <div className="md:col-span-4 flex items-baseline gap-3">
+                  <span className="font-mono tabular-nums text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                    {m.index}
+                  </span>
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    {m.title}
+                  </h3>
+                </div>
+                <div className="md:col-span-5">
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{m.summary}</p>
+                </div>
+                <div className="md:col-span-3 md:text-right">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{m.detail}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Workflow & Demo Access Section */}
+        <section id="workflow" className="py-16 border-b border-slate-200 dark:border-slate-800">
+          <div id="acces" className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-5 space-y-3">
+              <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                Accès par compte vérifié ou code démo Premium
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                Aucun accès factice sans base de données. Choisissez l’ouverture immédiate d’un compte gratuit ou
+                demandez un code d’évaluation Premium validé par un administrateur.
+              </p>
+            </div>
+
+            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <div className="p-6 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between space-y-5">
+                <div className="space-y-3">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Compte Standard · FREE</p>
+                  <h3 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+                    Accès complet immédiat
+                  </h3>
+                  <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                    <li className="flex items-center gap-2">
+                      <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      Matières, Kanban et vue liste
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      Chronomètre Focus et sons d’ambiance
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      Flashcards SM-2 et exports JSON / CSV
+                    </li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onStartAuth('signup')}
+                  className="w-full py-2.5 px-4 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  Créer un compte
+                </button>
+              </div>
+
+              <div className="p-6 rounded-lg border border-indigo-600/40 dark:border-indigo-500/50 bg-white dark:bg-slate-900 flex flex-col justify-between space-y-5">
+                <div className="space-y-3">
+                  <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                    Démo Premium · 14 jours sur code
+                  </p>
+                  <h3 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+                    Évaluation sur invitation
+                  </h3>
+                  <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                    <li className="flex items-center gap-2">
+                      <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      Demande vérifiée sous statut PENDING
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      Code personnel valable 7 jours par e-mail
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      Déblocage PREMIUM_DEMO pendant 14 jours
+                    </li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsDemoModalOpen(true)}
+                  className="w-full py-2.5 px-4 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
+                >
+                  Demander une démo Premium gratuite
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* FAQ */}
+        <section id="faq" className="py-16 space-y-6">
+          <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            Questions fréquentes
+          </h2>
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900">
+            {FAQ_ITEMS.map((item, idx) => {
+              const isOpen = openFaqIndex === idx;
+              return (
+                <div key={item.q}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
+                    className="w-full px-6 py-4 flex items-center justify-between text-left gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+                  >
+                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.q}</span>
+                    {isOpen ? (
+                      <ChevronUp size={16} className="text-slate-500 shrink-0" />
+                    ) : (
+                      <ChevronDown size={16} className="text-slate-500 shrink-0" />
+                    )}
+                  </button>
+                  {isOpen && (
+                    <div className="px-6 pb-5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {item.a}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div className="max-w-6xl mx-auto px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+          <span>© 2026 EVO STUDY · Plateforme d’organisation académique</span>
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setLegalModalType('privacy')}
+              className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
             >
-              Conditions Générales
+              Politique de confidentialité
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalModalType('terms')}
+              className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+            >
+              Conditions d’utilisation
             </button>
           </div>
         </div>
       </footer>
 
-      {/* Legal Modals */}
-      <AnimatePresence>
-        {legalModalType && (
-          <LegalModal
-            isOpen={!!legalModalType}
-            onClose={() => setLegalModalType(null)}
-            type={legalModalType}
-          />
-        )}
-      </AnimatePresence>
+      <LegalModal
+        isOpen={Boolean(legalModalType)}
+        onClose={() => setLegalModalType(null)}
+        type={legalModalType || 'privacy'}
+      />
+      <DemoRequestModal isOpen={isDemoModalOpen} onClose={() => setIsDemoModalOpen(false)} />
     </div>
   );
 };

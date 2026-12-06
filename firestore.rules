@@ -1,138 +1,492 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // ===============================================================
-    // Assumed Data Model
-    // ===============================================================
-    //
-    // Collection: users
-    // Document ID: {userId} (Firebase Auth UID)
-    // Fields:
-    //   - email: string (required)
-    //   - name: string (required)
-    //   - theme: string (required, enum: lime, blue, purple, dark)
-    //
-    // Collection: users/{userId}/tasks
-    // Document ID: {taskId}
-    // Fields:
-    //   - title: string (required)
-    //   - description: string (optional)
-    //   - status: string (required, enum: todo, in_progress, done)
-    //   - priority: string (required, enum: low, medium, high)
-    //   - difficulty: string (required, enum: easy, medium, hard)
-    //   - quadrant: string (required, enum: do_first, schedule, delegate, eliminate)
-    //   - dueDate: string (optional)
-    //   - estimatedMinutes: number (required)
-    //   - actualMinutes: number (required)
-    //   - createdAt: number (required)
-    //   - completedAt: number (optional)
-    //
-    // Collection: users/{userId}/unavailabilities
-    // Document ID: {unavailId}
-    // Fields:
-    //   - day: string (required)
-    //   - startTime: string (required)
-    //   - endTime: string (required)
-    //   - reason: string (required)
-    //
-    // ===============================================================
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
 
-    // Helper Functions
-    function isAuthenticated() {
+    // 2. Global Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
       return request.auth != null;
     }
-    
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'reda.elhajji.43@gmail.com';
     }
 
     function isAdmin() {
-      return isAuthenticated() &&
-        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
-          (request.auth.token.email == "reda.elhajji.43@gmail.com" && request.auth.token.email_verified == true));
+      return isBootstrapAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'ADMIN'
+      );
     }
 
-    function isValidUser(data) {
-      return data.keys().hasOnly(['email', 'name', 'theme', 'role', 'notificationsEnabled', 'notificationSettings', 'language', 'displayMode', 'avatar', 'customSuggestions', 'lastUsedPlaylist', 'isPremium', 'premiumSince']) &&
-             (!('email' in data) || (data.email is string && data.email.size() > 0)) &&
-             (!('name' in data) || (data.name is string && data.name.size() > 0)) &&
-             (!('theme' in data) || data.theme is string) &&
-             (!('role' in data) || data.role in ['admin', 'user']) &&
-             (!('notificationsEnabled' in data) || data.notificationsEnabled is bool) &&
-             (!('notificationSettings' in data) || (
-               data.notificationSettings is map &&
-               data.notificationSettings.keys().hasOnly(['taskReminders', 'pomodoroAlerts', 'smartPlanningUpdates']) &&
-               (!('taskReminders' in data.notificationSettings) || data.notificationSettings.taskReminders is bool) &&
-               (!('pomodoroAlerts' in data.notificationSettings) || data.notificationSettings.pomodoroAlerts is bool) &&
-               (!('smartPlanningUpdates' in data.notificationSettings) || data.notificationSettings.smartPlanningUpdates is bool)
-             )) &&
-             (!('language' in data) || data.language is string) &&
-             (!('displayMode' in data) || data.displayMode in ['computer', 'phone']) &&
-             (!('avatar' in data) || data.avatar is string) &&
-             (!('lastUsedPlaylist' in data) || data.lastUsedPlaylist is string) &&
-             (!('isPremium' in data) || data.isPremium is bool) &&
-             (!('premiumSince' in data) || data.premiumSince is string || data.premiumSince is int || data.premiumSince is timestamp) &&
-             (!('customSuggestions' in data) || (
-               data.customSuggestions is list &&
-               data.customSuggestions.size() <= 8 &&
-               (data.customSuggestions.size() == 0 || (
-                 data.customSuggestions[0] is map &&
-                 data.customSuggestions[0].name is string &&
-                 data.customSuggestions[0].url is string
-               ))
-             ));
+    function isModerator() {
+      return isAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'MODERATOR'
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, field) {
+      return !(field in data) || data[field] == null || data[field] is number;
+    }
+
+    // 3. Entity Validators
+    function isValidProfile(data) {
+      return data.keys().hasAll(['userId', 'fullName', 'email', 'role', 'plan', 'xp', 'streak', 'themePreference', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'fullName', 'email', 'role', 'plan', 'demoCodeUsed', 'demoRequestId', 'demoExpiresAt', 'xp', 'streak', 'lastStudyDate', 'themePreference', 'createdAt', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        isValidString(data.fullName, 1, 120) &&
+        isValidString(data.email, 3, 200) &&
+        data.role in ['STUDENT', 'MODERATOR', 'ADMIN'] &&
+        data.plan in ['FREE', 'PREMIUM_DEMO', 'PREMIUM'] &&
+        isOptionalString(data, 'demoCodeUsed', 40) &&
+        isOptionalString(data, 'demoRequestId', 128) &&
+        isOptionalNumber(data, 'demoExpiresAt') &&
+        data.xp is number && data.xp >= 0 && data.xp <= 10000000 &&
+        data.streak is number && data.streak >= 0 && data.streak <= 10000 &&
+        isOptionalString(data, 'lastStudyDate', 20) &&
+        data.themePreference in ['light', 'dark'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDemoActivationUpdate() {
+      return incoming().plan == 'PREMIUM_DEMO' &&
+        incoming().demoRequestId is string &&
+        isValidId(incoming().demoRequestId) &&
+        incoming().demoCodeUsed is string &&
+        incoming().demoExpiresAt is number &&
+        getAfter(/databases/$(database)/documents/demoRequests/$(incoming().demoRequestId)).data.email == request.auth.token.email &&
+        getAfter(/databases/$(database)/documents/demoRequests/$(incoming().demoRequestId)).data.status == 'APPROVED' &&
+        getAfter(/databases/$(database)/documents/demoRequests/$(incoming().demoRequestId)).data.activationCode == incoming().demoCodeUsed &&
+        getAfter(/databases/$(database)/documents/demoRequests/$(incoming().demoRequestId)).data.codeExpiresAt > request.time.toMillis() &&
+        getAfter(/databases/$(database)/documents/demoRequests/$(incoming().demoRequestId)).data.usedByUid == request.auth.uid;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'xp', 'weeklyXp', 'monthlyXp', 'streak', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'displayName', 'xp', 'weeklyXp', 'monthlyXp', 'streak', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        isValidString(data.displayName, 1, 120) &&
+        data.xp is number && data.xp >= 0 && data.xp <= 10000000 &&
+        data.weeklyXp is number && data.weeklyXp >= 0 && data.weeklyXp <= 10000000 &&
+        data.monthlyXp is number && data.monthlyXp >= 0 && data.monthlyXp <= 10000000 &&
+        data.streak is number && data.streak >= 0 && data.streak <= 10000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDemoRequest(data) {
+      return data.keys().hasAll(['fullName', 'email', 'schoolOrLevel', 'objective', 'status', 'activationCode', 'codeExpiresAt', 'rejectionReason', 'emailSentAt', 'usedAt', 'usedByUid', 'reviewedBy', 'reviewedAt', 'createdAt']) &&
+        data.keys().hasOnly(['fullName', 'email', 'schoolOrLevel', 'objective', 'status', 'activationCode', 'codeExpiresAt', 'rejectionReason', 'emailSentAt', 'usedAt', 'usedByUid', 'reviewedBy', 'reviewedAt', 'createdAt']) &&
+        isValidString(data.fullName, 2, 120) &&
+        isValidString(data.email, 5, 200) &&
+        data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+        isValidString(data.schoolOrLevel, 2, 120) &&
+        isOptionalString(data, 'objective', 500) &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        isOptionalString(data, 'activationCode', 40) &&
+        isOptionalNumber(data, 'codeExpiresAt') &&
+        isOptionalString(data, 'rejectionReason', 300) &&
+        isOptionalNumber(data, 'emailSentAt') &&
+        isOptionalNumber(data, 'usedAt') &&
+        isOptionalString(data, 'usedByUid', 128) &&
+        isOptionalString(data, 'reviewedBy', 128) &&
+        isOptionalNumber(data, 'reviewedAt') &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['userId', 'name', 'color', 'weeklyGoalHours', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'name', 'color', 'weeklyGoalHours', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isValidString(data.name, 1, 100) &&
+        isValidString(data.color, 4, 20) &&
+        data.weeklyGoalHours is number && data.weeklyGoalHours >= 0.5 && data.weeklyGoalHours <= 100 &&
+        data.createdAt is timestamp;
     }
 
     function isValidTask(data) {
-      return data.keys().hasAll(['title', 'status', 'priority', 'difficulty', 'quadrant', 'estimatedMinutes', 'actualMinutes', 'createdAt']) &&
-             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
-             data.status in ['todo', 'in_progress', 'done'] &&
-             data.priority in ['low', 'medium', 'high'] &&
-             data.difficulty in ['easy', 'medium', 'hard'] &&
-             data.quadrant in ['do_first', 'schedule', 'delegate', 'eliminate'] &&
-             data.estimatedMinutes is number && data.estimatedMinutes >= 0 &&
-             data.actualMinutes is number && data.actualMinutes >= 0 &&
-             data.createdAt is number;
+      return data.keys().hasAll(['userId', 'title', 'priority', 'status', 'estimatedMinutes', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'subjectId', 'title', 'description', 'priority', 'status', 'dueDate', 'estimatedMinutes', 'completedAt', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isOptionalString(data, 'subjectId', 128) &&
+        isValidString(data.title, 1, 200) &&
+        isOptionalString(data, 'description', 1000) &&
+        data.priority in ['LOW', 'MEDIUM', 'HIGH'] &&
+        data.status in ['TODO', 'IN_PROGRESS', 'REVIEW', 'DONE'] &&
+        isOptionalString(data, 'dueDate', 40) &&
+        data.estimatedMinutes is number && data.estimatedMinutes >= 0 && data.estimatedMinutes <= 1440 &&
+        isOptionalNumber(data, 'completedAt') &&
+        data.createdAt is timestamp;
     }
 
-    function isValidUnavailability(data) {
-      return data.keys().hasAll(['day', 'startTime', 'endTime', 'reason']) &&
-             data.day is string &&
-             data.startTime is string &&
-             data.endTime is string &&
-             data.reason is string && data.reason.size() < 500;
+    function isValidFlashcardDeck(data) {
+      return data.keys().hasAll(['userId', 'title', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'subjectId', 'title', 'description', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isOptionalString(data, 'subjectId', 128) &&
+        isValidString(data.title, 1, 120) &&
+        isOptionalString(data, 'description', 500) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFlashcard(data) {
+      return data.keys().hasAll(['userId', 'deckId', 'front', 'back', 'easeFactor', 'intervalDays', 'repetitions', 'nextReviewAt', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'deckId', 'front', 'back', 'tag', 'easeFactor', 'intervalDays', 'repetitions', 'nextReviewAt', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isValidId(data.deckId) &&
+        isValidString(data.front, 1, 2000) &&
+        isValidString(data.back, 1, 4000) &&
+        isOptionalString(data, 'tag', 50) &&
+        data.easeFactor is number && data.easeFactor >= 1.3 && data.easeFactor <= 5.0 &&
+        data.intervalDays is number && data.intervalDays >= 0 && data.intervalDays <= 3650 &&
+        data.repetitions is number && data.repetitions >= 0 && data.repetitions <= 10000 &&
+        data.nextReviewAt is number &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudySession(data) {
+      return data.keys().hasAll(['userId', 'durationMinutes', 'mode', 'startedAt', 'endedAt', 'xpEarned', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'subjectId', 'durationMinutes', 'mode', 'startedAt', 'endedAt', 'xpEarned', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isOptionalString(data, 'subjectId', 128) &&
+        data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 600 &&
+        data.mode in ['POMODORO', 'DEEP_50', 'CUSTOM'] &&
+        data.startedAt is number &&
+        data.endedAt is number && data.endedAt >= data.startedAt &&
+        data.xpEarned is number && data.xpEarned >= 0 && data.xpEarned <= 5000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['userId', 'action', 'entityType', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'action', 'entityType', 'entityId', 'details', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isValidString(data.action, 1, 80) &&
+        isValidString(data.entityType, 1, 50) &&
+        isOptionalString(data, 'entityId', 128) &&
+        isValidString(data.details, 1, 300) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBackup(data) {
+      return data.keys().hasAll(['userId', 'label', 'counts', 'snapshot', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'label', 'counts', 'snapshot', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isValidString(data.label, 1, 120) &&
+        data.counts is map &&
+        data.snapshot is map &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTemplate(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'title', 'category', 'description', 'isPublic', 'moderationStatus', 'subjectPreset', 'tasksPreset', 'createdAt']) &&
+        data.keys().hasOnly(['authorId', 'authorName', 'title', 'category', 'description', 'isPublic', 'moderationStatus', 'subjectPreset', 'tasksPreset', 'createdAt']) &&
+        isValidId(data.authorId) &&
+        isValidString(data.authorName, 1, 120) &&
+        isValidString(data.title, 1, 120) &&
+        isValidString(data.category, 1, 60) &&
+        isValidString(data.description, 1, 500) &&
+        data.isPublic is bool &&
+        data.moderationStatus in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        data.subjectPreset is map &&
+        data.tasksPreset is list &&
+        data.tasksPreset.size() <= 20 &&
+        (data.tasksPreset.size() == 0 || data.tasksPreset[0] is map) &&
+        data.createdAt is timestamp;
     }
 
     function isValidSpotifyTokens(data) {
       return data.keys().hasAll(['access_token', 'refresh_token', 'expiresAt']) &&
-             data.keys().size() == 3 &&
-             data.access_token is string && data.access_token.size() > 0 && data.access_token.size() < 1000 &&
-             data.refresh_token is string && data.refresh_token.size() > 0 && data.refresh_token.size() < 1000 &&
-             data.expiresAt is number;
+        data.keys().hasOnly(['access_token', 'refresh_token', 'expiresAt']) &&
+        isValidString(data.access_token, 1, 1000) &&
+        isValidString(data.refresh_token, 1, 1000) &&
+        data.expiresAt is number;
     }
 
-    match /users/{userId} {
-      allow read: if isOwner(userId) || isAdmin();
-      allow create: if isOwner(userId) && isValidUser(request.resource.data);
-      allow update: if (isOwner(userId) || isAdmin()) && isValidUser(request.resource.data);
-      
-      match /tasks/{taskId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidTask(request.resource.data);
-        allow update: if isOwner(userId) && isValidTask(request.resource.data);
-        allow delete: if isOwner(userId);
-      }
-      
-      match /unavailabilities/{unavailId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidUnavailability(request.resource.data);
-        allow update: if isOwner(userId) && isValidUnavailability(request.resource.data);
-        allow delete: if isOwner(userId);
-      }
+    // 4. Collection Rules
+    match /profiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isVerified() &&
+        isValidProfile(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().xp == 0 &&
+        incoming().streak == 0 &&
+        incoming().plan == 'FREE' &&
+        (incoming().role == 'STUDENT' || (incoming().role == 'ADMIN' && isBootstrapAdmin()));
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        isValidProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().role == existing().role && (
+              (incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'xp', 'streak', 'lastStudyDate', 'themePreference', 'updatedAt']) &&
+               incoming().plan == existing().plan) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'demoExpiresAt', 'updatedAt']) &&
+               existing().plan == 'PREMIUM_DEMO' &&
+               incoming().plan == 'FREE') ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'demoCodeUsed', 'demoRequestId', 'demoExpiresAt', 'updatedAt']) &&
+               isValidDemoActivationUpdate())
+            )
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
 
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && existing().userId is string && existing().xp is number;
+      allow create: if isValidId(userId) &&
+        isVerified() &&
+        isOwner(userId) &&
+        isValidLeaderboardEntry(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        isValidLeaderboardEntry(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'xp', 'weeklyXp', 'monthlyXp', 'streak', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /demoRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin() ||
+        (isVerified() && existing().email == request.auth.token.email)
+      );
+      allow list: if isAdmin() || (isVerified() && existing().email == request.auth.token.email);
+      allow create: if isValidId(requestId) &&
+        isValidDemoRequest(incoming()) &&
+        incoming().status == 'PENDING' &&
+        incoming().activationCode == null &&
+        incoming().codeExpiresAt == null &&
+        incoming().rejectionReason == null &&
+        incoming().emailSentAt == null &&
+        incoming().usedAt == null &&
+        incoming().usedByUid == null &&
+        incoming().reviewedBy == null &&
+        incoming().reviewedAt == null &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(requestId) &&
+        isVerified() &&
+        isValidDemoRequest(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().email == existing().email && (
+          isAdmin() || (
+            existing().email == request.auth.token.email &&
+            existing().status == 'APPROVED' &&
+            existing().usedAt == null &&
+            existing().usedByUid == null &&
+            existing().codeExpiresAt is number &&
+            existing().codeExpiresAt > request.time.toMillis() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['usedAt', 'usedByUid']) &&
+            incoming().usedByUid == request.auth.uid &&
+            incoming().usedAt is number
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(subjectId) &&
+        isVerified() &&
+        isValidSubject(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(subjectId) &&
+        isVerified() &&
+        isValidSubject(incoming()) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'weeklyGoalHours']);
+      allow delete: if isValidId(subjectId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(taskId) &&
+        isVerified() &&
+        isValidTask(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (!('subjectId' in incoming()) || incoming().subjectId == null || incoming().subjectId == '' ||
+          (existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)) &&
+           getAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.userId == request.auth.uid));
+      allow update: if isValidId(taskId) &&
+        isVerified() &&
+        isValidTask(incoming()) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'title', 'description', 'priority', 'status', 'dueDate', 'estimatedMinutes', 'completedAt']);
+      allow delete: if isValidId(taskId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /flashcardDecks/{deckId} {
+      allow get: if isValidId(deckId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(deckId) &&
+        isVerified() &&
+        isValidFlashcardDeck(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(deckId) &&
+        isVerified() &&
+        isValidFlashcardDeck(incoming()) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'title', 'description']);
+      allow delete: if isValidId(deckId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /flashcards/{cardId} {
+      allow get: if isValidId(cardId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(cardId) &&
+        isVerified() &&
+        isValidFlashcard(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/flashcardDecks/$(incoming().deckId)) &&
+        getAfter(/databases/$(database)/documents/flashcardDecks/$(incoming().deckId)).data.userId == request.auth.uid;
+      allow update: if isValidId(cardId) &&
+        isVerified() &&
+        isValidFlashcard(incoming()) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().deckId == existing().deckId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['front', 'back', 'tag', 'easeFactor', 'intervalDays', 'repetitions', 'nextReviewAt']);
+      allow delete: if isValidId(cardId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /studySessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(sessionId) &&
+        isVerified() &&
+        isValidStudySession(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow delete: if isValidId(sessionId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(logId) &&
+        isVerified() &&
+        isValidActivityLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow delete: if isValidId(logId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /backups/{backupId} {
+      allow get: if isValidId(backupId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(backupId) &&
+        isVerified() &&
+        isValidBackup(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow delete: if isValidId(backupId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /templates/{templateId} {
+      allow get: if isValidId(templateId) && isSignedIn() && (
+        (existing().isPublic == true && existing().moderationStatus == 'APPROVED') ||
+        existing().authorId == request.auth.uid ||
+        isModerator()
+      );
+      allow list: if isSignedIn() && (
+        (existing().isPublic == true && existing().moderationStatus == 'APPROVED') ||
+        existing().authorId == request.auth.uid ||
+        isModerator()
+      );
+      allow create: if isValidId(templateId) &&
+        isVerified() &&
+        isValidTemplate(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (isModerator() || incoming().moderationStatus == 'PENDING' || incoming().isPublic == false);
+      allow update: if isValidId(templateId) &&
+        isVerified() &&
+        isValidTemplate(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt && (
+          (isModerator() && incoming().diff(existing()).affectedKeys().hasOnly(['moderationStatus', 'isPublic', 'title', 'category', 'description', 'subjectPreset', 'tasksPreset'])) ||
+          (existing().authorId == request.auth.uid &&
+           incoming().moderationStatus == existing().moderationStatus &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'isPublic', 'subjectPreset', 'tasksPreset']))
+        );
+      allow delete: if isValidId(templateId) && isVerified() && (existing().authorId == request.auth.uid || isModerator());
+    }
+
+    // Legacy compatibility for Spotify tokens & one-time user migration
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      match /tasks/{taskId} {
+        allow list, get: if isValidId(userId) && isOwner(userId);
+      }
       match /spotifyTokens/{tokenId} {
-        allow read: if isOwner(userId);
-        allow write: if isOwner(userId) && isValidSpotifyTokens(request.resource.data);
+        allow get: if isValidId(userId) && isValidId(tokenId) && isOwner(userId);
+        allow create, update: if isValidId(userId) && isValidId(tokenId) && isOwner(userId) && isValidSpotifyTokens(incoming());
+        allow delete: if isValidId(userId) && isValidId(tokenId) && isOwner(userId);
       }
     }
   }

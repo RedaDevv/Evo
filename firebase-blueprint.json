@@ -1,86 +1,247 @@
 {
   "entities": {
-    "User": {
-      "title": "User",
-      "description": "User profile and preferences",
+    "Profile": {
+      "title": "Profile",
+      "description": "User academic profile, RBAC role, subscription plan and study progression",
       "type": "object",
       "properties": {
-        "email": { "type": "string" },
-        "name": { "type": "string" },
-        "theme": { "type": "string" },
-        "notificationsEnabled": { "type": "boolean" },
-        "notificationSettings": {
-          "type": "object",
-          "properties": {
-            "taskReminders": { "type": "boolean" },
-            "pomodoroAlerts": { "type": "boolean" },
-            "smartPlanningUpdates": { "type": "boolean" }
-          }
-        },
-        "language": { "type": "string" },
-        "displayMode": { "type": "string", "enum": ["computer", "phone"] }
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["STUDENT", "MODERATOR", "ADMIN"] },
+        "plan": { "type": "string", "enum": ["FREE", "PREMIUM_DEMO", "PREMIUM"] },
+        "demoCodeUsed": { "type": "string", "maxLength": 40 },
+        "demoRequestId": { "type": "string", "maxLength": 128 },
+        "demoExpiresAt": { "type": "number" },
+        "xp": { "type": "number" },
+        "streak": { "type": "number" },
+        "lastStudyDate": { "type": "string", "maxLength": 20 },
+        "themePreference": { "type": "string", "enum": ["light", "dark"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["email", "name", "theme", "notificationsEnabled", "notificationSettings"]
+      "required": ["userId", "fullName", "email", "role", "plan", "xp", "streak", "themePreference", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "PII-free public ranking projection for EVO STUDY students",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "xp": { "type": "number" },
+        "weeklyXp": { "type": "number" },
+        "monthlyXp": { "type": "number" },
+        "streak": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "xp", "weeklyXp", "monthlyXp", "streak", "updatedAt"]
+    },
+    "DemoRequest": {
+      "title": "DemoRequest",
+      "description": "Free Premium demo access request and approval lifecycle",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "schoolOrLevel": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "objective": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "activationCode": { "type": "string", "maxLength": 40 },
+        "codeExpiresAt": { "type": "number" },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "emailSentAt": { "type": "number" },
+        "usedAt": { "type": "number" },
+        "usedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "email", "schoolOrLevel", "status", "createdAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject or project category",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "weeklyGoalHours": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "color", "weeklyGoalHours", "createdAt"]
     },
     "Task": {
       "title": "Task",
-      "description": "A productivity task",
+      "description": "Kanban / list study task tied to an optional subject",
       "type": "object",
       "properties": {
-        "title": { "type": "string" },
-        "description": { "type": "string" },
-        "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
-        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
-        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
-        "quadrant": { "type": "string", "enum": ["do_first", "schedule", "delegate", "eliminate"] },
-        "dueDate": { "type": "string" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "status": { "type": "string", "enum": ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
         "estimatedMinutes": { "type": "number" },
-        "actualMinutes": { "type": "number" },
-        "createdAt": { "type": "number" },
-        "completedAt": { "type": "number" }
+        "completedAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["title", "status", "priority", "difficulty", "quadrant", "estimatedMinutes", "actualMinutes", "createdAt"]
+      "required": ["userId", "title", "priority", "status", "estimatedMinutes", "createdAt"]
     },
-    "Unavailability": {
-      "title": "Unavailability",
-      "description": "Time slots when the user is not available",
+    "FlashcardDeck": {
+      "title": "FlashcardDeck",
+      "description": "Flashcard deck linked to an academic subject",
       "type": "object",
       "properties": {
-        "day": { "type": "string" },
-        "startTime": { "type": "string" },
-        "endTime": { "type": "string" },
-        "reason": { "type": "string" }
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["day", "startTime", "endTime", "reason"]
+      "required": ["userId", "title", "createdAt"]
+    },
+    "Flashcard": {
+      "title": "Flashcard",
+      "description": "Spaced repetition flashcard using SM-2 scheduling",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deckId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "front": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "back": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "tag": { "type": "string", "maxLength": 50 },
+        "easeFactor": { "type": "number" },
+        "intervalDays": { "type": "number" },
+        "repetitions": { "type": "number" },
+        "nextReviewAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deckId", "front", "back", "easeFactor", "intervalDays", "repetitions", "nextReviewAt", "createdAt"]
+    },
+    "StudySession": {
+      "title": "StudySession",
+      "description": "Completed focus timer study session",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "durationMinutes": { "type": "number" },
+        "mode": { "type": "string", "enum": ["POMODORO", "DEEP_50", "CUSTOM"] },
+        "startedAt": { "type": "number" },
+        "endedAt": { "type": "number" },
+        "xpEarned": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "durationMinutes", "mode", "startedAt", "endedAt", "xpEarned", "createdAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Audit log of user productivity events",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "action", "entityType", "details", "createdAt"]
+    },
+    "Backup": {
+      "title": "Backup",
+      "description": "Point-in-time user workspace snapshot",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "counts": { "type": "object" },
+        "snapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "label", "counts", "snapshot", "createdAt"]
+    },
+    "Template": {
+      "title": "Template",
+      "description": "Clonable study project template with moderation workflow",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "isPublic": { "type": "boolean" },
+        "moderationStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "subjectPreset": { "type": "object" },
+        "tasksPreset": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "title", "category", "description", "isPublic", "moderationStatus", "subjectPreset", "tasksPreset", "createdAt"]
     },
     "SpotifyTokens": {
       "title": "SpotifyTokens",
       "description": "Spotify API tokens of the user",
       "type": "object",
       "properties": {
-        "access_token": { "type": "string" },
-        "refresh_token": { "type": "string" },
-        "expiresAt": { "type": "number", "description": "Timestamp when the access token expires" }
+        "access_token": { "type": "string", "maxLength": 1000 },
+        "refresh_token": { "type": "string", "maxLength": 1000 },
+        "expiresAt": { "type": "number" }
       },
       "required": ["access_token", "refresh_token", "expiresAt"]
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": "User",
-      "description": "User profile"
+    "/profiles/{userId}": {
+      "schema": "Profile",
+      "description": "Private user profiles with RBAC role and subscription plan"
     },
-    "/users/{userId}/tasks/{taskId}": {
+    "/leaderboard/{userId}": {
+      "schema": "LeaderboardEntry",
+      "description": "Publicly readable student XP leaderboard without PII"
+    },
+    "/demoRequests/{requestId}": {
+      "schema": "DemoRequest",
+      "description": "Free Premium demo requests and activation code records"
+    },
+    "/subjects/{subjectId}": {
+      "schema": "Subject",
+      "description": "User academic subjects"
+    },
+    "/tasks/{taskId}": {
       "schema": "Task",
-      "description": "User tasks"
+      "description": "User tasks across Kanban and List views"
     },
-    "/users/{userId}/unavailabilities/{unavailabilityId}": {
-      "schema": "Unavailability",
-      "description": "User unavailabilities"
+    "/flashcardDecks/{deckId}": {
+      "schema": "FlashcardDeck",
+      "description": "User flashcard decks"
+    },
+    "/flashcards/{cardId}": {
+      "schema": "Flashcard",
+      "description": "User spaced-repetition flashcards"
+    },
+    "/studySessions/{sessionId}": {
+      "schema": "StudySession",
+      "description": "User completed focus sessions"
+    },
+    "/activityLogs/{logId}": {
+      "schema": "ActivityLog",
+      "description": "User activity audit logs"
+    },
+    "/backups/{backupId}": {
+      "schema": "Backup",
+      "description": "User Firestore backup snapshots"
+    },
+    "/templates/{templateId}": {
+      "schema": "Template",
+      "description": "Clonable study project templates"
     },
     "/users/{userId}/spotifyTokens/{tokenId}": {
       "schema": "SpotifyTokens",
-      "description": "User Spotify API tokens"
+      "description": "User Spotify OAuth PKCE tokens"
     }
   }
 }

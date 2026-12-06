@@ -113,7 +113,7 @@ export async function redirectToSpotifyAuth() {
       );
 
       if (!popup) {
-        alert("⚠️ Le bloqueur de popups a empêché la connexion Spotify. Veuillez autoriser les popups pour lier votre compte ou utilisez le bouton d'ouverture dans un nouvel onglet.");
+        throw new Error("Le bloqueur de popups a empêché l'ouverture de Spotify. Autorisez les popups pour ce site puis réessayez.");
       }
     } else {
       window.location.href = authorizeUrl;

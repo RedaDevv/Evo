@@ -1,565 +1,803 @@
-
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  LayoutDashboard, 
-  CheckSquare, 
-  Grid2X2, 
-  Timer, 
-  BarChart3, 
-  CalendarDays,
-  Plus,
-  LogOut
-} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { auth } from './firebase';
-import { Task, TaskStatus, ThemeType, Unavailability, User, UserData } from './types';
-import { THEMES } from './constants';
-import { firebaseService } from './services/firebaseService';
-import { notificationService } from './services/notificationService';
-import { useLocalStorageState } from './hooks/useLocalStorageState';
-import Dashboard from './components/Dashboard';
-import TodoList from './components/Tasks/TodoList';
-import EisenhowerMatrix from './components/Matrix/EisenhowerMatrix';
-import Pomodoro from './components/Focus/Pomodoro';
-import ProgressTracking from './components/Stats/ProgressTracking';
-import SmartPlanning from './components/Planning/SmartPlanning';
-import TaskModal from './components/Tasks/TaskModal';
-import AuthScreen from './components/Auth/AuthScreen';
-import Settings from './components/Settings';
-import ModeSelection from './components/ModeSelection';
-import AdminPanel from './components/AdminPanel';
-import { ErrorBoundary } from './components/ErrorBoundary';
-import { Mail, RefreshCw, LogOut as LogOutIcon, Settings as SettingsIcon, Shield } from 'lucide-react';
+import {
+  LayoutDashboard,
+  FolderKanban,
+  Layers,
+  BarChart3,
+  Trophy,
+  History,
+  Settings,
+  Search,
+  Sun,
+  Moon,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Menu,
+  X,
+  Mail,
+  RefreshCw,
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
+} from 'lucide-react';
+import { auth, isFirebaseConfigured } from './firebase';
+import { dbService } from './services/database';
 import { handleSpotifyCallback } from './spotify';
-import { AdSenseAd } from './components/AdSenseAd';
+import {
+  ActivityLog,
+  BackupRecord,
+  DemoRequest,
+  Flashcard,
+  FlashcardDeck,
+  LeaderboardEntry,
+  Profile,
+  StudySession,
+  StudyTask,
+  StudyTemplate,
+  Subject,
+  ThemePreference,
+  WorkspaceView,
+} from './types';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { ConfigErrorScreen } from './components/Auth/ConfigErrorScreen';
+import { AuthScreen } from './components/Auth/AuthScreen';
+import { CommandPalette } from './components/CommandPalette';
+import { DashboardView } from './components/DashboardView';
+import { ProjectsView } from './components/ProjectsView';
+import { FlashcardsView } from './components/FlashcardsView';
+import { StatsView } from './components/StatsView';
+import { LeaderboardView } from './components/LeaderboardView';
+import { HistoryView } from './components/HistoryView';
+import { SettingsView } from './components/SettingsView';
 
-const App: React.FC = () => {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [userData, setUserData] = useState<Partial<UserData>>({});
-  const [isUserDataLoading, setIsUserDataLoading] = useState(true);
-  const [isEmailVerified, setIsEmailVerified] = useState(false);
+const NAV_ITEMS: Array<{ id: WorkspaceView; label: string; icon: React.ComponentType<{ size?: number; className?: string }> }> = [
+  { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
+  { id: 'projects', label: 'Projets & Matières', icon: FolderKanban },
+  { id: 'flashcards', label: 'Flashcards', icon: Layers },
+  { id: 'stats', label: 'Statistiques', icon: BarChart3 },
+  { id: 'leaderboard', label: 'Classement', icon: Trophy },
+  { id: 'history', label: 'Historique & Backups', icon: History },
+  { id: 'settings', label: 'Paramètres & Rôles', icon: Settings },
+];
+
+const ROLE_LABELS: Record<Profile['role'], string> = {
+  STUDENT: 'Étudiant',
+  MODERATOR: 'Modérateur',
+  ADMIN: 'Administrateur',
+};
+
+function formatDemoRemaining(expiresAt: number | null): string | null {
+  if (!expiresAt) return null;
+  const diffDays = Math.max(0, Math.ceil((expiresAt - Date.now()) / (24 * 60 * 60 * 1000)));
+  return `J-${diffDays}`;
+}
+
+export const App: React.FC = () => {
+  if (!isFirebaseConfigured || !auth) {
+    return <ConfigErrorScreen />;
+  }
+
+  const [theme, setTheme] = useState<ThemePreference>(() => {
+    try {
+      const saved = localStorage.getItem('evo_theme');
+      return saved === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
-  const [isReloading, setIsReloading] = useState(false);
-  
-  // Persistent UI state (still useful for UI-only preferences)
-  const [activeTab, setActiveTab] = useLocalStorageState<string>('evo_active_tab', 'dashboard');
-  const [theme, setTheme] = useState<ThemeType>('midnight');
-  
-  // Task and planning data (synced with Firestore)
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [unavailabilities, setUnavailabilities] = useState<Unavailability[]>([]);
-  
-  const [notifiedTasks, setNotifiedTasks] = useState<Set<string>>(new Set());
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [isProfileLoading, setIsProfileLoading] = useState(false);
 
-  const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
-  const [editingTask, setEditingTask] = useState<Task | undefined>(undefined);
+  const [activeView, setActiveView] = useState<WorkspaceView>('dashboard');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
 
-  // Task reminders
+  // Domain state synced from Firestore
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [tasks, setTasks] = useState<StudyTask[]>([]);
+  const [decks, setDecks] = useState<FlashcardDeck[]>([]);
+  const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
+  const [sessions, setSessions] = useState<StudySession[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [logs, setLogs] = useState<ActivityLog[]>([]);
+  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [templates, setTemplates] = useState<StudyTemplate[]>([]);
+  const [demoRequests, setDemoRequests] = useState<DemoRequest[]>([]);
+
+  // Cross-view triggers & filters
+  const [selectedSubjectFilter, setSelectedSubjectFilter] = useState('');
+  const [newTaskSignal, setNewTaskSignal] = useState(0);
+  const [startTimerSignal, setStartTimerSignal] = useState(0);
+
+  // Banners & verification feedback
+  const [connectionWarning, setConnectionWarning] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [isReloadingVerification, setIsReloadingVerification] = useState(false);
+  const [isResendingVerification, setIsResendingVerification] = useState(false);
+  const [verificationMsg, setVerificationMsg] = useState<string | null>(null);
+
+  const pendingDemoCodeRef = useRef<string | undefined>(undefined);
+  const syncedThemeOnBootRef = useRef(false);
+
+  const showBanner = useCallback((type: 'ok' | 'err', text: string) => {
+    setBanner({ type, text });
+    window.setTimeout(() => setBanner(null), 6000);
+  }, []);
+
+  // Apply Tailwind dark class cleanly
   useEffect(() => {
-    if (!userData.notificationsEnabled || userData.notificationSettings?.taskReminders === false) return;
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('evo_theme', theme);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme]);
 
-    const checkTasks = () => {
-      const now = Date.now();
-      const fifteenMinutesFromNow = now + 15 * 60 * 1000;
+  const handleToggleTheme = useCallback(async () => {
+    const next: ThemePreference = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    if (profile) {
+      try {
+        await dbService.updateThemePreference(profile.userId, next);
+      } catch {
+        // non-blocking
+      }
+    }
+  }, [theme, profile]);
 
-      tasks.forEach(task => {
-        if (task.status !== TaskStatus.DONE && task.dueDate && !notifiedTasks.has(task.id)) {
-          const dueTime = new Date(task.dueDate).getTime();
-          if (dueTime > now && dueTime <= fifteenMinutesFromNow) {
-            notificationService.sendNotification(`Rappel : ${task.title}`, {
-              body: `Cette tâche arrive à échéance dans moins de 15 minutes !`,
-              tag: `task-reminder-${task.id}`
-            });
-            setNotifiedTasks(prev => new Set(prev).add(task.id));
-          }
+  // Global Ctrl+K / Cmd+K shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (profile) {
+          setCommandOpen((prev) => !prev);
         }
-      });
+      }
     };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [profile]);
 
-    const interval = setInterval(checkTasks, 60000); // Check every minute
-    checkTasks(); // Initial check
-
-    return () => clearInterval(interval);
-  }, [tasks, userData.notificationsEnabled, userData.notificationSettings?.taskReminders, notifiedTasks]);
-
-  // Auth state listener
+  // Listen for Spotify OAuth popup postMessage
   useEffect(() => {
-    firebaseService.testConnection();
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      if (user) {
-        setCurrentUser({
-          id: user.uid,
-          email: user.email || '',
-          name: user.displayName || 'Utilisateur'
-        });
-        setIsEmailVerified(user.emailVerified);
-      } else {
-        setCurrentUser(null);
-        setIsEmailVerified(false);
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'SPOTIFY_AUTH_SUCCESS') {
+        setActiveView('dashboard');
+        showBanner('ok', 'Compte Spotify connecté avec succès.');
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [showBanner]);
+
+  // Auth listener & DB connectivity check
+  useEffect(() => {
+    dbService.testConnection().then((res) => {
+      if (!res.ok && res.message) {
+        setConnectionWarning(res.message);
+      }
+    });
+
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setProfile(null);
+        setSubjects([]);
+        setTasks([]);
+        setDecks([]);
+        setFlashcards([]);
+        setSessions([]);
+        setLeaderboard([]);
+        setLogs([]);
+        setBackups([]);
+        setTemplates([]);
+        setDemoRequests([]);
+        syncedThemeOnBootRef.current = false;
       }
       setIsAuthLoading(false);
     });
-    return () => unsubscribe();
+
+    return () => unsub();
   }, []);
 
-  const handleReloadUser = async () => {
-    setIsReloading(true);
-    try {
-      const user = await firebaseService.reloadUser();
-      if (user) {
-        setIsEmailVerified(user.emailVerified);
-      }
-    } catch (error) {
-      console.error("Erreur lors du rechargement de l'utilisateur:", error);
-    } finally {
-      setIsReloading(false);
-    }
-  };
-
-  const handleResendEmail = async () => {
-    try {
-      await firebaseService.resendVerificationEmail();
-      alert("Un nouvel email de vérification a été envoyé !");
-    } catch (error) {
-      console.error("Erreur lors de l'envoi de l'email:", error);
-    }
-  };
-
-  // Listen for success message from Spotify OAuth popup
+  // Ensure verified profile + handle Spotify callback + pending demo code activation
   useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      // Validate origin if possible, or just check the event type
-      if (event.data?.type === 'SPOTIFY_AUTH_SUCCESS') {
-        console.log("Captured SPOTIFY_AUTH_SUCCESS from popup!");
-        setActiveTab('focus');
-      }
-    };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, []);
-
-  // Real-time Firestore sync and Spotify callback capturing
-  useEffect(() => {
-    if (!currentUser) {
-      setTasks([]);
-      setUnavailabilities([]);
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      setProfile(null);
       return;
     }
 
-    // Capture the Spotify OAuth redirect code
-    if (window.location.search.includes('code=')) {
-      handleSpotifyCallback(currentUser.id)
-        .then((token) => {
-          if (token) {
-            console.log("Spotify connected successfully!");
-            setActiveTab('focus');
-          }
-        })
-        .catch((error) => {
-          console.error("Failed to authenticate with Spotify:", error);
-        });
-    }
+    let cancelled = false;
+    setIsProfileLoading(true);
 
-    const unsubTasks = firebaseService.subscribeToTasks(currentUser.id, setTasks);
-    const unsubUnavail = firebaseService.subscribeToUnavailabilities(currentUser.id, setUnavailabilities);
-    const unsubUser = firebaseService.subscribeToUserData(currentUser.id, (data) => {
-      setUserData(data);
-      if (data.theme) setTheme(data.theme);
-      setIsUserDataLoading(false);
-    });
+    (async () => {
+      try {
+        if (window.location.search.includes('code=')) {
+          await handleSpotifyCallback(firebaseUser.uid).catch((err) => {
+            console.error('Spotify callback error:', err);
+          });
+        }
+
+        const ensured = await dbService.ensureProfile(firebaseUser);
+        if (cancelled || !ensured) return;
+
+        setProfile(ensured);
+        if (!syncedThemeOnBootRef.current && ensured.themePreference) {
+          setTheme(ensured.themePreference);
+          syncedThemeOnBootRef.current = true;
+        }
+
+        const codeToActivate = pendingDemoCodeRef.current;
+        if (codeToActivate) {
+          pendingDemoCodeRef.current = undefined;
+          try {
+            const expiresAt = await dbService.activateDemoCode(ensured, codeToActivate);
+            showBanner(
+              'ok',
+              `Accès Démo Premium activé jusqu’au ${new Date(expiresAt).toLocaleDateString('fr-FR')}.`
+            );
+          } catch (err: any) {
+            showBanner('err', err?.message || 'Impossible d’activer le code démo.');
+          }
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          showBanner('err', err?.message || 'Erreur lors du chargement du profil.');
+        }
+      } finally {
+        if (!cancelled) {
+          setIsProfileLoading(false);
+        }
+      }
+    })();
 
     return () => {
-      unsubTasks();
-      unsubUnavail();
-      unsubUser();
+      cancelled = true;
     };
-  }, [currentUser?.id]);
+  }, [firebaseUser, firebaseUser?.emailVerified, showBanner]);
 
-  // Apply theme to body and CSS variables
+  // Firestore real-time subscriptions scoped to verified user & role
   useEffect(() => {
-    const themeData = THEMES[theme];
-    const root = document.documentElement;
-    
-    // Apply CSS variables for instant updates
-    Object.entries(themeData.colors).forEach(([key, value]) => {
-      root.style.setProperty(`--${key}`, value);
-    });
-    
-    document.body.style.backgroundColor = themeData.colors.bg;
-    
-    // Always add dark class since all our themes are dark-based now
-    document.body.classList.add('dark');
-  }, [theme]);
+    if (!profile) return;
 
-  const handleLogin = (user: User) => {
-    setCurrentUser(user);
+    const unsubs: Array<() => void> = [
+      dbService.subscribeProfile(profile.userId, (updated) => {
+        setProfile(updated);
+      }),
+      dbService.subscribeSubjects(profile.userId, setSubjects),
+      dbService.subscribeTasks(profile.userId, setTasks),
+      dbService.subscribeDecks(profile.userId, setDecks),
+      dbService.subscribeFlashcards(profile.userId, setFlashcards),
+      dbService.subscribeStudySessions(profile.userId, setSessions),
+      dbService.subscribeLeaderboard(setLeaderboard),
+      dbService.subscribeActivityLogs(profile.userId, setLogs),
+      dbService.subscribeBackups(profile.userId, setBackups),
+      dbService.subscribeTemplates(profile, setTemplates),
+    ];
+
+    if (profile.role === 'ADMIN') {
+      unsubs.push(dbService.subscribeDemoRequests(setDemoRequests));
+    } else {
+      setDemoRequests([]);
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [profile?.userId, profile?.role]);
+
+  const handleAuthSuccess = (user: FirebaseUser, pendingCode?: string) => {
+    if (pendingCode) {
+      pendingDemoCodeRef.current = pendingCode;
+    }
+    setFirebaseUser(user);
+  };
+
+  const handleReloadVerification = async () => {
+    setIsReloadingVerification(true);
+    setVerificationMsg(null);
+    try {
+      const updated = await dbService.reloadCurrentUser();
+      if (updated) {
+        setFirebaseUser({ ...updated } as FirebaseUser);
+        if (!updated.emailVerified) {
+          setVerificationMsg('Votre adresse n’apparaît pas encore vérifiée. Cliquez sur le lien reçu par e-mail puis réessayez.');
+        }
+      }
+    } catch {
+      setVerificationMsg('Impossible de vérifier le statut pour le moment.');
+    } finally {
+      setIsReloadingVerification(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setIsResendingVerification(true);
+    setVerificationMsg(null);
+    try {
+      await dbService.resendVerificationEmail();
+      setVerificationMsg('Un nouvel e-mail de vérification vient d’être envoyé.');
+    } catch {
+      setVerificationMsg('Veuillez patienter quelques instants avant de renvoyer un e-mail.');
+    } finally {
+      setIsResendingVerification(false);
+    }
   };
 
   const handleLogout = async () => {
-    await firebaseService.logout();
-    setActiveTab('dashboard');
+    await dbService.logout();
+    setActiveView('dashboard');
+    setCommandOpen(false);
+    setMobileMenuOpen(false);
   };
 
-  const addTask = async (taskData: any) => {
-    if (!currentUser) return;
-    const newTask: Omit<Task, 'id'> = {
-      ...taskData,
-      createdAt: Date.now(),
-      actualMinutes: 0
+  const handleExportJson = useCallback(() => {
+    const payload = {
+      version: 1,
+      exportedAt: Date.now(),
+      subjects: subjects.map(({ userId: _u, ...rest }) => rest),
+      tasks: tasks.map(({ userId: _u, ...rest }) => rest),
+      flashcardDecks: decks.map(({ userId: _u, ...rest }) => rest),
+      flashcards: flashcards.map(({ userId: _u, ...rest }) => rest),
+      studySessions: sessions.map(({ userId: _u, ...rest }) => rest),
     };
-    await firebaseService.addTask(currentUser.id, newTask);
-    setIsTaskModalOpen(false);
-  };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `evo-study-export-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showBanner('ok', 'Export JSON complet téléchargé.');
+  }, [subjects, tasks, decks, flashcards, sessions, showBanner]);
 
-  const updateTask = async (id: string, updates: Partial<Task>) => {
-    if (!currentUser) return;
-    
-    // Find the task to check status change
-    const task = tasks.find(t => t.id === id);
-    if (task) {
-      const isNowDone = updates.status === TaskStatus.DONE && task.status !== TaskStatus.DONE;
-      const finalUpdates = {
-        ...updates,
-        completedAt: isNowDone ? Date.now() : (updates.status === TaskStatus.TODO ? undefined : task.completedAt)
-      };
-      await firebaseService.updateTask(currentUser.id, id, finalUpdates);
-    }
-    
-    setIsTaskModalOpen(false);
-    setEditingTask(undefined);
-  };
+  const activeNavMeta = useMemo(
+    () => NAV_ITEMS.find((item) => item.id === activeView) || NAV_ITEMS[0],
+    [activeView]
+  );
 
-  const addUnavailability = async (unavail: Omit<Unavailability, 'id'>) => {
-    if (!currentUser) return;
-    await firebaseService.addUnavailability(currentUser.id, unavail);
-  };
-
-  const deleteUnavailability = async (id: string) => {
-    if (!currentUser) return;
-    await firebaseService.deleteUnavailability(currentUser.id, id);
-  };
-
-  const handleThemeChange = async (newTheme: ThemeType) => {
-    setTheme(newTheme);
-    if (currentUser) {
-      await firebaseService.updateTheme(currentUser.id, newTheme);
-    }
-  };
-
-  const handleModeSelect = async (mode: 'computer' | 'phone') => {
-    if (currentUser) {
-      // Mise à jour optimiste pour une transition instantanée
-      setUserData(prev => ({ ...prev, displayMode: mode }));
-      try {
-        await firebaseService.updateDisplayMode(currentUser.id, mode);
-      } catch (error) {
-        console.error("Erreur lors de la mise à jour du mode d'affichage:", error);
-      }
-    }
-  };
-
-  const currentTheme = THEMES[theme];
-  const isPhoneMode = userData.displayMode === 'phone';
-
-  if (isAuthLoading || (currentUser && isUserDataLoading)) {
+  // Loading state
+  if (isAuthLoading || (firebaseUser?.emailVerified && isProfileLoading && !profile)) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--bg)]">
-        <div className="text-center">
-          <div className="w-16 h-16 border-4 border-[var(--primary)] border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-          <p className="font-black text-[var(--text)] opacity-40 uppercase tracking-[0.2em] text-xs">Initialisation de ta session...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!currentUser) {
-    return (
-      <div className={`${currentTheme.bg} ${currentTheme.text}`}>
-        <AuthScreen onLogin={handleLogin} />
-      </div>
-    );
-  }
-
-  if (!isEmailVerified) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] p-6">
-        <div className={`max-w-md w-full ${currentTheme.card} rounded-[2.5rem] p-10 shadow-2xl border-4 ${currentTheme.accent}`}>
-          <div className="w-20 h-20 bg-[var(--primary)]/10 rounded-3xl flex items-center justify-center text-[var(--primary)] mx-auto mb-8">
-            <Mail size={40} strokeWidth={2.5} />
-          </div>
-          
-          <h2 className="text-3xl font-black text-center text-[var(--text)] mb-4 tracking-tighter">Vérifie ton email !</h2>
-          <p className="text-center text-[var(--text)] opacity-60 font-bold mb-8 leading-relaxed">
-            On t'a envoyé un lien de vérification à <span className="text-[var(--primary)]">{currentUser.email}</span>. 
-            Vérifie tes spams si tu ne le vois pas !
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <Loader2 size={24} className="animate-spin text-indigo-600 dark:text-indigo-400" />
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Chargement de votre espace EVO STUDY…
           </p>
-
-          <div className="space-y-4">
-            <button
-              onClick={handleReloadUser}
-              disabled={isReloading}
-              className={`w-full ${currentTheme.button} py-5 rounded-2xl font-black text-sm flex items-center justify-center gap-3 transition-all active:scale-95 disabled:opacity-50`}
-            >
-              <RefreshCw size={20} className={isReloading ? 'animate-spin' : ''} />
-              J'AI VÉRIFIÉ MON EMAIL
-            </button>
-
-            <button
-              onClick={handleResendEmail}
-              className="w-full bg-white/5 hover:bg-white/10 text-[var(--text)] opacity-60 py-5 rounded-2xl font-black text-sm transition-all active:scale-95"
-            >
-              RENVOYER L'EMAIL
-            </button>
-
-            <button
-              onClick={() => setIsEmailVerified(true)}
-              className="w-full bg-amber-400/10 hover:bg-amber-400/20 text-amber-400 border border-amber-400/20 py-4 rounded-2xl font-black text-xs uppercase tracking-wider transition-all active:scale-95"
-            >
-              Passer l'étape (Mode Démo / Test)
-            </button>
-
-            <button
-              onClick={handleLogout}
-              className="w-full flex items-center justify-center gap-2 py-4 text-xs font-black text-red-400 hover:text-red-500 transition-all uppercase tracking-widest"
-            >
-              <LogOutIcon size={16} /> Déconnexion
-            </button>
-          </div>
         </div>
       </div>
     );
   }
 
-  if (currentUser && isEmailVerified && !userData.displayMode) {
+  // Unauthenticated -> Landing + Login / SignUp / Demo Request / Activation
+  if (!firebaseUser) {
     return (
-      <div className={`${currentTheme.bg} ${currentTheme.text} min-h-screen`}>
-        <ModeSelection onSelect={handleModeSelect} />
+      <ErrorBoundary>
+        <AuthScreen
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          currentFirebaseUser={null}
+          onAuthSuccess={handleAuthSuccess}
+        />
+      </ErrorBoundary>
+    );
+  }
+
+  // Email verification gate (strict — zero bypasses)
+  if (!firebaseUser.emailVerified) {
+    return (
+      <ErrorBoundary>
+        <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 sm:p-8 space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-md bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-900 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                <Mail size={18} />
+              </div>
+              <div className="space-y-1">
+                <h1 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                  Vérifiez votre adresse e-mail
+                </h1>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Un lien de confirmation a été envoyé à{' '}
+                  <span className="font-mono font-medium text-slate-900 dark:text-slate-200">
+                    {firebaseUser.email}
+                  </span>
+                  . Activez votre compte depuis ce message pour accéder à votre espace d’étude.
+                </p>
+              </div>
+            </div>
+
+            {verificationMsg && (
+              <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300">
+                {verificationMsg}
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={handleReloadVerification}
+                disabled={isReloadingVerification}
+                className="w-full py-2.5 px-4 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <RefreshCw size={14} className={isReloadingVerification ? 'animate-spin' : ''} />
+                J’ai vérifié mon e-mail
+              </button>
+
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={isResendingVerification}
+                className="w-full py-2.5 px-4 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {isResendingVerification ? 'Envoi en cours…' : 'Renvoyer l’e-mail de vérification'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full py-2 px-4 rounded-md text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <LogOut size={14} /> Se déconnecter
+              </button>
+            </div>
+          </div>
+        </div>
+      </ErrorBoundary>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4">
+          <div className="flex items-start gap-2.5 text-red-600 dark:text-red-400">
+            <AlertCircle size={18} className="shrink-0 mt-0.5" />
+            <p className="text-xs leading-relaxed">
+              {banner?.text || 'Impossible de charger votre profil Firestore. Vérifiez les règles de sécurité et votre connexion.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="px-4 py-2 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            Retour à la connexion
+          </button>
+        </div>
       </div>
     );
   }
 
-  const renderContent = () => {
-    switch (activeTab) {
-      case 'dashboard':
-        return (
-          <Dashboard 
-            tasks={tasks} 
-            theme={theme} 
-            unavailabilities={unavailabilities}
-            onAddTask={() => setIsTaskModalOpen(true)} 
-            onUpdateTask={updateTask}
-            onAddUnavailability={addUnavailability}
-            onDeleteUnavailability={deleteUnavailability}
-            userData={userData}
-            onGoToSettings={() => setActiveTab('settings')}
-          />
-        );
-      case 'tasks':
-        return <TodoList tasks={tasks} onUpdateTask={updateTask} onDeleteTask={(id) => currentUser && firebaseService.deleteTask(currentUser.id, id)} onEditTask={(t) => { setEditingTask(t); setIsTaskModalOpen(true); }} onAddTask={() => setIsTaskModalOpen(true)} theme={theme} />;
-      case 'matrix':
-        return <EisenhowerMatrix tasks={tasks} onUpdateTask={updateTask} theme={theme} />;
-      case 'planning':
-        return <SmartPlanning tasks={tasks} unavailabilities={unavailabilities} theme={theme} userData={userData} onGoToSettings={() => setActiveTab('settings')} />;
-      case 'focus':
-        return <Pomodoro theme={theme} tasks={tasks} onUpdateTask={updateTask} userData={userData} onGoToSettings={() => setActiveTab('settings')} />;
-      case 'stats':
-        return <ProgressTracking tasks={tasks} theme={theme} userData={userData} onGoToSettings={() => setActiveTab('settings')} />;
-      case 'settings':
-        return (
-          <Settings 
-            theme={theme} 
-            onThemeChange={handleThemeChange} 
-            userData={userData}
-            onUpdateUserData={(updates) => currentUser && firebaseService.updateUserData(currentUser.id, updates)}
-            onUpdateProfileName={(name) => firebaseService.updateProfileName(name)}
-            onLogout={handleLogout}
-          />
-        );
-      case 'admin':
-        if (currentUser?.email === 'reda.elhajji.43@gmail.com') {
-          return (
-            <AdminPanel 
-              theme={theme} 
-              currentUserEmail={currentUser.email} 
-              userData={userData}
-              onUpdateUserData={(updates) => currentUser && firebaseService.updateUserData(currentUser.id, updates)}
-            />
-          );
-        }
-        return null;
-      default:
-        return (
-          <Dashboard 
-            tasks={tasks} 
-            theme={theme} 
-            unavailabilities={unavailabilities} 
-            onAddTask={() => setIsTaskModalOpen(true)} 
-            onUpdateTask={updateTask} 
-            onAddUnavailability={addUnavailability} 
-            onDeleteUnavailability={deleteUnavailability} 
-            userData={userData}
-            onGoToSettings={() => setActiveTab('settings')}
-          />
-        );
-    }
-  };
-
-  const navItems = [
-    { id: 'dashboard', label: 'Accueil', icon: LayoutDashboard },
-    { id: 'tasks', label: 'Tâches', icon: CheckSquare },
-    { id: 'matrix', label: 'Priorités', icon: Grid2X2 },
-    { id: 'planning', label: 'Planning IA', icon: CalendarDays },
-    { id: 'focus', label: 'Focus', icon: Timer },
-    { id: 'stats', label: 'Analyses', icon: BarChart3 },
-    { id: 'settings', label: 'Réglages', icon: SettingsIcon },
-    ...(currentUser?.email === 'reda.elhajji.43@gmail.com' ? [{ id: 'admin', label: 'Admin 👑', icon: Shield }] : [])
-  ];
+  const demoCountdown = profile.plan === 'PREMIUM_DEMO' ? formatDemoRemaining(profile.demoExpiresAt) : null;
 
   return (
     <ErrorBoundary>
-      <div className={`min-h-screen flex flex-col ${!isPhoneMode ? 'md:flex-row' : ''} ${currentTheme.bg} ${currentTheme.text} transition-all duration-500`}>
-      <aside className={`${isPhoneMode ? 'hidden' : 'hidden md:flex'} flex-col w-64 ${currentTheme.card} border-r border-white/10 h-screen sticky top-0 transition-all duration-500`}>
-        <div className="p-6 flex items-center gap-3 border-b border-white/10">
-          <div className="w-9 h-9 rounded-lg border border-white/20 bg-white/10 flex items-center justify-center text-white">
-            <BarChart3 size={20} />
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex">
+        {/* Desktop Collapsible Sidebar */}
+        <aside
+          className={`hidden md:flex flex-col shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 h-screen transition-all duration-150 ${
+            sidebarCollapsed ? 'w-16' : 'w-64'
+          }`}
+        >
+          <div className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            {!sidebarCollapsed && (
+              <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                EVO STUDY
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={sidebarCollapsed ? 'Déplier le menu' : 'Réduire le menu'}
+              aria-label={sidebarCollapsed ? 'Déplier le menu' : 'Réduire le menu'}
+              className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            </button>
           </div>
-          <span className="font-serif text-2xl font-normal tracking-tight text-white">Evo</span>
-        </div>
-        
-        <div className="px-4 py-4 border-b border-white/10 mb-2">
-          <div className="bg-white/[0.03] p-3 rounded-lg border border-white/10 flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center text-white font-serif font-bold text-sm shrink-0">
-              {currentUser.name.charAt(0).toUpperCase()}
-            </div>
-            <div className="flex-1 overflow-hidden">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <p className="text-xs font-semibold truncate text-white">{currentUser.name}</p>
-                {userData?.isPremium && (
-                  <span className="shrink-0 text-[8px] font-mono font-semibold bg-amber-400/20 text-amber-300 border border-amber-400/30 px-1.5 py-0.5 rounded-md">
-                    PREMIUM ✨
-                  </span>
-                )}
-              </div>
-              <p className="text-[10px] opacity-50 font-mono truncate">{currentUser.email}</p>
-            </div>
-          </div>
-        </div>
 
-        <nav className="flex-1 px-3 space-y-1.5">
-          {navItems.map((item) => {
-            const isActive = activeTab === item.id;
-            return (
+          <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveView(item.id)}
+                  title={sidebarCollapsed ? item.label : undefined}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
+                  } ${sidebarCollapsed ? 'justify-center px-0' : ''}`}
+                >
+                  <Icon size={16} className="shrink-0" />
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+            {!sidebarCollapsed && (
+              <div className="px-2 py-1.5 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {profile.fullName}
+                </p>
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                  {ROLE_LABELS[profile.role]} · {profile.xp} XP
+                </p>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Se déconnecter"
+              className={`w-full flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-700 dark:hover:text-red-300 transition-colors cursor-pointer ${
+                sidebarCollapsed ? 'justify-center px-0' : ''
+              }`}
+            >
+              <LogOut size={15} className="shrink-0" />
+              {!sidebarCollapsed && <span>Déconnexion</span>}
+            </button>
+          </div>
+        </aside>
+
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 md:hidden flex">
+            <div
+              className="fixed inset-0 bg-slate-950/50"
+              onClick={() => setMobileMenuOpen(false)}
+            />
+            <aside className="relative w-72 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-full">
+              <div className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <span className="font-display text-base font-bold">EVO STUDY</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Fermer le menu"
+                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeView === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveView(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-xs font-medium cursor-pointer ${
+                        isActive
+                          ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent'
+                      }`}
+                    >
+                      <Icon size={16} />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+              <div className="p-3 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                >
+                  <LogOut size={15} /> Déconnexion
+                </button>
+              </div>
+            </aside>
+          </div>
+        )}
+
+        {/* Main Workspace Column */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Top Workspace Bar */}
+          <header className="h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 z-30 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className="relative w-full flex items-center gap-4 px-4 py-3.5 rounded-lg transition-all duration-150 active:scale-[0.98] group overflow-hidden cursor-pointer"
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Ouvrir la navigation"
+                className="md:hidden p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
               >
-                {isActive && (
-                  <motion.div
-                    layoutId="activeNavigationPill"
-                    className="absolute inset-0 rounded-lg bg-white/10 border border-white/20"
-                    transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                  />
-                )}
-                <span className={`relative z-10 flex items-center gap-4 text-xs uppercase tracking-wider font-medium ${
-                  isActive ? 'text-white font-semibold' : 'opacity-60 hover:opacity-100 text-white'
-                }`}>
-                  <item.icon size={18} />
-                  <span>{item.label}</span>
+                <Menu size={16} />
+              </button>
+              <div className="min-w-0">
+                <h1 className="font-display text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {activeNavMeta.label}
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setCommandOpen(true)}
+                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 transition-colors cursor-pointer"
+              >
+                <Search size={13} />
+                <span className="hidden sm:inline">Rechercher…</span>
+                <span className="hidden lg:inline font-mono text-[10px] px-1 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500">
+                  Ctrl+K
                 </span>
               </button>
-            );
-          })}
-        </nav>
 
-        <div className="p-4 border-t border-white/10">
-          <button 
-            onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-medium text-red-400 hover:bg-red-500/10 border border-red-500/20 transition-all uppercase tracking-wider cursor-pointer"
-          >
-            <LogOut size={15} /> Déconnexion
-          </button>
-        </div>
-      </aside>
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                aria-label="Changer de thème"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+                <span className="hidden sm:inline">{theme === 'dark' ? 'Clair' : 'Sombre'}</span>
+              </button>
 
-      <nav className={`${isPhoneMode ? 'flex' : 'md:hidden'} fixed bottom-0 left-0 right-0 z-50 ${currentTheme.card} border-t border-white/10 px-2 py-2.5 flex justify-around`}>
-        {navItems.map((item) => {
-          const isActive = activeTab === item.id;
-          return (
-            <button 
-              key={item.id} 
-              onClick={() => setActiveTab(item.id)} 
-              className="relative flex flex-col items-center gap-1 p-2 min-w-[50px] transition-all cursor-pointer"
-            >
-              <item.icon size={18} className={`relative z-10 transition-colors duration-200 ${isActive ? 'text-white' : 'opacity-40'}`} />
-              <span className={`text-[10px] font-mono tracking-wider relative z-10 transition-colors duration-200 ${isActive ? 'text-white font-semibold' : 'opacity-40'}`}>
-                {item.label}
-              </span>
-              {isActive && (
-                <motion.div
-                  layoutId="activeMobileDot"
-                  className="absolute bottom-0 w-1.5 h-1.5 rounded-full bg-white"
-                  transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                />
+              <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-slate-200 dark:border-slate-800 text-xs">
+                <span className="font-medium text-slate-800 dark:text-slate-200 truncate max-w-[140px]">
+                  {profile.fullName}
+                </span>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                  {profile.plan === 'PREMIUM_DEMO' && demoCountdown
+                    ? `Démo ${demoCountdown}`
+                    : profile.plan === 'PREMIUM'
+                    ? 'Premium'
+                    : 'Gratuit'}
+                </span>
+              </div>
+            </div>
+          </header>
+
+          {/* Status & Connection Banners */}
+          {(connectionWarning || banner) && (
+            <div className="px-4 sm:px-6 pt-4 space-y-2 max-w-7xl w-full mx-auto">
+              {connectionWarning && (
+                <div className="p-3 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{connectionWarning}</span>
+                </div>
               )}
-            </button>
-          );
-        })}
-      </nav>
+              {banner && (
+                <div
+                  className={`p-3 rounded-md border text-xs flex items-center gap-2 ${
+                    banner.type === 'ok'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-800 dark:text-red-200'
+                  }`}
+                >
+                  {banner.type === 'ok' ? (
+                    <CheckCircle2 size={15} className="shrink-0" />
+                  ) : (
+                    <AlertCircle size={15} className="shrink-0" />
+                  )}
+                  <span>{banner.text}</span>
+                </div>
+              )}
+            </div>
+          )}
 
-      <main className={`flex-1 ${isPhoneMode ? 'p-4 pb-24' : 'p-4 md:p-8 pb-24 md:pb-8'} max-w-7xl mx-auto w-full transition-all duration-300`}>
-        <header className="flex justify-between items-center mb-8 border-b border-white/10 pb-6">
-          <div>
-            <h1 className="font-serif text-3xl font-normal tracking-tight text-white">Salut {currentUser.name} ! 👋</h1>
-            <p className="opacity-50 text-xs font-mono uppercase tracking-widest mt-1">C'est le moment de briller.</p>
-          </div>
-          <div className="flex items-center gap-3">
-            <button 
-              onClick={() => setIsTaskModalOpen(true)}
-              className="px-5 py-3 rounded-lg border border-white/20 bg-white/10 hover:bg-white/15 text-white flex items-center gap-2 font-semibold text-xs uppercase tracking-wider transition-all active:scale-95 cursor-pointer"
-            >
-              <Plus size={18} strokeWidth={2.5} /> <span className="hidden sm:inline">NOUVELLE TÂCHE</span>
-            </button>
-            <button 
-              onClick={handleLogout}
-              className="p-3 bg-white/5 hover:bg-red-500/10 text-white/70 hover:text-red-400 border border-white/10 rounded-lg flex items-center justify-center transition-all active:scale-95 cursor-pointer"
-              title="Déconnexion"
-            >
-              <LogOut size={18} strokeWidth={2} />
-            </button>
-          </div>
-        </header>
+          {/* Active View Canvas */}
+          <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+            {activeView === 'dashboard' && (
+              <DashboardView
+                profile={profile}
+                subjects={subjects}
+                tasks={tasks}
+                flashcards={flashcards}
+                sessions={sessions}
+                leaderboard={leaderboard}
+                externalStartTrigger={startTimerSignal}
+                onNavigate={setActiveView}
+                onOpenNewTask={() => {
+                  setActiveView('projects');
+                  setNewTaskSignal((n) => n + 1);
+                }}
+              />
+            )}
 
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-          >
-            {renderContent()}
-          </motion.div>
-        </AnimatePresence>
+            {activeView === 'projects' && (
+              <ProjectsView
+                profile={profile}
+                subjects={subjects}
+                tasks={tasks}
+                sessions={sessions}
+                templates={templates}
+                selectedSubjectFilter={selectedSubjectFilter}
+                onSubjectFilterChange={setSelectedSubjectFilter}
+                externalNewTaskSignal={newTaskSignal}
+              />
+            )}
 
-        {activeTab !== 'settings' && activeTab !== 'admin' && (
-          <AdSenseAd 
-            theme={theme} 
-            userData={userData} 
-            onGoToSettings={() => setActiveTab('settings')} 
-          />
-        )}
+            {activeView === 'flashcards' && (
+              <FlashcardsView
+                profile={profile}
+                subjects={subjects}
+                decks={decks}
+                flashcards={flashcards}
+              />
+            )}
 
-        {isTaskModalOpen && (
-          <TaskModal 
-            theme={theme}
-            task={editingTask}
-            onClose={() => { setIsTaskModalOpen(false); setEditingTask(undefined); }}
-            onSubmit={editingTask ? (data) => updateTask(editingTask.id, data) : addTask}
-          />
-        )}
-      </main>
+            {activeView === 'stats' && (
+              <StatsView
+                subjects={subjects}
+                sessions={sessions}
+                tasks={tasks}
+                logs={logs}
+              />
+            )}
+
+            {activeView === 'leaderboard' && (
+              <LeaderboardView profile={profile} entries={leaderboard} />
+            )}
+
+            {activeView === 'history' && (
+              <HistoryView
+                profile={profile}
+                subjects={subjects}
+                tasks={tasks}
+                decks={decks}
+                flashcards={flashcards}
+                sessions={sessions}
+                logs={logs}
+                backups={backups}
+              />
+            )}
+
+            {activeView === 'settings' && (
+              <SettingsView
+                profile={profile}
+                theme={theme}
+                onToggleTheme={handleToggleTheme}
+                templates={templates}
+                demoRequests={demoRequests}
+              />
+            )}
+          </main>
+        </div>
+
+        <CommandPalette
+          isOpen={commandOpen}
+          onClose={() => setCommandOpen(false)}
+          theme={theme}
+          subjects={subjects}
+          tasks={tasks}
+          decks={decks}
+          onNavigate={setActiveView}
+          onSelectSubjectFilter={setSelectedSubjectFilter}
+          onOpenNewTask={() => {
+            setActiveView('projects');
+            setNewTaskSignal((n) => n + 1);
+          }}
+          onStartFocusTimer={() => {
+            setActiveView('dashboard');
+            setStartTimerSignal((n) => n + 1);
+          }}
+          onToggleTheme={handleToggleTheme}
+          onExportJson={handleExportJson}
+          onLogout={handleLogout}
+        />
       </div>
     </ErrorBoundary>
   );

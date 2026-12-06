@@ -1,58 +1,53 @@
-import React, { Component, ErrorInfo, ReactNode } from 'react';
-
-interface Props {
-  children: ReactNode;
-}
+import React from 'react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 
 interface State {
   hasError: boolean;
-  error: Error | null;
+  message: string;
 }
 
-export class ErrorBoundary extends Component<Props, State> {
-  constructor(props: Props) {
+export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
+  constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = {
-      hasError: false,
-      error: null
-    };
+    this.state = { hasError: false, message: '' };
   }
 
-  public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
+  static getDerivedStateFromError(error: Error): State {
+    return { hasError: true, message: error.message || 'Erreur inattendue.' };
   }
 
-  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('Uncaught error:', error, errorInfo);
+  componentDidCatch(error: Error) {
+    console.error('ErrorBoundary caught:', error);
   }
 
-  public render() {
+  render() {
     if (this.state.hasError) {
-      let errorMessage = "Une erreur inattendue s'est produite.";
-      
+      let friendly = this.state.message;
       try {
-        // Check if it's a Firestore permission error
-        const parsed = JSON.parse(this.state.error?.message || '');
-        if (parsed.error && parsed.error.includes('Missing or insufficient permissions')) {
-          errorMessage = "Vous n'avez pas les permissions nécessaires pour effectuer cette action.";
+        const parsed = JSON.parse(this.state.message);
+        if (parsed?.error) {
+          friendly = `Erreur Firestore (${parsed.operationType || 'opération'} sur ${parsed.path || 'collection'}) : ${parsed.error}`;
         }
-      } catch (e) {
-        // Not a JSON error message
+      } catch {
+        // non-JSON message
       }
 
       return (
-        <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] p-6">
-          <div className="max-w-md w-full bg-[var(--card)] p-8 rounded-[2.5rem] shadow-2xl text-center border border-[var(--accent)]">
-            <div className="w-16 h-16 bg-red-500/10 text-red-500 rounded-2xl flex items-center justify-center mx-auto mb-6">
-              <span className="text-2xl font-bold">!</span>
+        <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertCircle size={20} className="text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h2 className="font-display text-base font-semibold">Une erreur applicative est survenue</h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 break-words leading-relaxed">{friendly}</p>
+              </div>
             </div>
-            <h2 className="text-2xl font-black text-[var(--text)] mb-4">Oups !</h2>
-            <p className="text-sm font-bold text-[var(--text)] opacity-60 mb-8">{errorMessage}</p>
             <button
+              type="button"
               onClick={() => window.location.reload()}
-              className="w-full bg-[var(--primary)] text-[var(--text)] font-black py-4 rounded-2xl shadow-xl hover:scale-105 transition-all uppercase text-xs tracking-widest"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
             >
-              Recharger l'application
+              <RefreshCw size={14} /> Recharger l’application
             </button>
           </div>
         </div>
