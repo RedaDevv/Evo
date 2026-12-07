@@ -9,9 +9,10 @@ import {
   CartesianGrid,
   Legend,
 } from 'recharts';
+import { AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
 import { ActivityLog, Flashcard, GradeEntry, Profile, StudySession, StudyTask, Subject } from '../types';
-import { isPremiumActive } from '../services/planFeatures';
-import { PremiumBadge, PremiumGateCard } from './PremiumGate';
+import { mergeCustomization } from '../services/planFeatures';
+import { useWorkspaceExtensions } from '../services/workspaceExtensions';
 
 interface StatsViewProps {
   profile: Profile;
@@ -34,15 +35,25 @@ export const StatsView: React.FC<StatsViewProps> = ({
   sessions,
   tasks,
   logs,
-  onUpgradeBilling,
-  onRequestDemo,
-  onActivateCode,
 }) => {
-  const hasPremium = isPremiumActive(profile);
+  const { ext } = useWorkspaceExtensions(profile.userId);
+  const custom = useMemo(() => mergeCustomization(profile.customization), [profile.customization]);
+
   const [subjectFilter, setSubjectFilter] = useState<string>('');
   const [granularity, setGranularity] = useState<'daily' | 'weekly'>('daily');
   const [heatmapMonths, setHeatmapMonths] = useState<3 | 6 | 12>(12);
   const [heatmapActivity, setHeatmapActivity] = useState<'all' | 'sessions' | 'tasks'>('all');
+  const [compareWindow, setCompareWindow] = useState<7 | 30>(7);
+
+  const activeSubjects = useMemo(
+    () => subjects.filter((s) => !ext.archivedSubjectIds.includes(s.id)),
+    [subjects, ext.archivedSubjectIds]
+  );
+
+  const validGrades = useMemo(
+    () => grades.filter((g) => !ext.exemptGradeIds.includes(g.id)),
+    [grades, ext.exemptGradeIds]
+  );
 
   const filteredSessions = useMemo(() => {
     if (!subjectFilter) return sessions;
@@ -64,8 +75,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
 
   const filteredAverage = useMemo(() => {
     const relevantGrades = subjectFilter
-      ? grades.filter((g) => g.subjectId === subjectFilter)
-      : grades;
+      ? validGrades.filter((g) => g.subjectId === subjectFilter)
+      : validGrades;
     if (relevantGrades.length === 0) return null;
 
     if (subjectFilter) {
@@ -99,13 +110,163 @@ export const StatsView: React.FC<StatsViewProps> = ({
       gCoeff += c;
     });
     return gCoeff > 0 ? gSum / gCoeff : null;
-  }, [grades, subjects, subjectFilter]);
+  }, [validGrades, subjects, subjectFilter]);
 
   const flashcardMasteryRate = useMemo(() => {
     if (flashcards.length === 0) return null;
     const mastered = flashcards.filter((c) => c.repetitions >= 3 && c.intervalDays >= 6).length;
     return Math.round((mastered / flashcards.length) * 100);
   }, [flashcards]);
+
+  // Period comparison (7d vs previous 7d OR 30d vs previous 30d)
+  const periodComparison = useMemo(() => {
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const curStart = now - compareWindow * dayMs;
+    const prevStart = now - compareWindow * 2 * dayMs;
+
+    const curSessions = filteredSessions.filter((s) => s.startedAt >= curStart);
+    const prevSessions = filteredSessions.filter((s) => s.startedAt >= prevStart && s.startedAt < curStart);
+
+    const curMins = curSessions.reduce((a, s) => a + s.durationMinutes, 0);
+    const prevMins = prevSessions.reduce((a, s) => a + s.durationMinutes, 0);
+
+    const curTasks = tasks.filter(
+      (t) =>
+        t.status === 'DONE' &&
+        t.completedAt &&
+        t.completedAt >= curStart &&
+        (!subjectFilter || t.subjectId === subjectFilter)
+    ).length;
+    const prevTasks = tasks.filter(
+      (t) =>
+        t.status === 'DONE' &&
+        t.completedAt &&
+        t.completedAt >= prevStart &&
+        t.completedAt < curStart &&
+        (!subjectFilter || t.subjectId === subjectFilter)
+    ).length;
+
+    const deltaPct =
+      prevMins > 0 ? Math.round(((curMins - prevMins) / prevMins) * 100) : curMins > 0 ? 100 : 0;
+
+    return {
+      curMins,
+      prevMins,
+      curSessionsCount: curSessions.length,
+      prevSessionsCount: prevSessions.length,
+      curTasks,
+      prevTasks,
+      deltaPct,
+    };
+  }, [filteredSessions, tasks, subjectFilter, compareWindow]);
+
+  // Best weekday & least-studied subject + SRS vs Focus balance
+  const studyInsights = useMemo(() => {
+    const weekdayNames = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+    const weekdayTotals = [0, 0, 0, 0, 0, 0, 0];
+    sessions.forEach((s) => {
+      const wd = new Date(s.startedAt).getDay();
+      weekdayTotals[wd] += s.durationMinutes;
+    });
+    let bestDayIdx = -1;
+    let bestDayMins = 0;
+    weekdayTotals.forEach((mins, idx) => {
+      if (mins > bestDayMins) {
+        bestDayMins = mins;
+        bestDayIdx = idx;
+      }
+    });
+
+    const subMinsMap = new Map<string, number>();
+    activeSubjects.forEach((s) => subMinsMap.set(s.id, 0));
+    sessions.forEach((s) => {
+      if (s.subjectId && subMinsMap.has(s.subjectId)) {
+        subMinsMap.set(s.subjectId, (subMinsMap.get(s.subjectId) || 0) + s.durationMinutes);
+      }
+    });
+
+    let leastSubName: string | null = null;
+    let leastSubMins = Infinity;
+    let topSubName: string | null = null;
+    let topSubMins = 0;
+    activeSubjects.forEach((s) => {
+      const m = subMinsMap.get(s.id) || 0;
+      if (m < leastSubMins) {
+        leastSubMins = m;
+        leastSubName = s.name;
+      }
+      if (m > topSubMins) {
+        topSubMins = m;
+        topSubName = s.name;
+      }
+    });
+
+    const dueCards = flashcards.filter((c) => c.nextReviewAt <= Date.now()).length;
+    const activeCards = flashcards.length;
+    const totalAllMins = sessions.reduce((a, s) => a + s.durationMinutes, 0);
+
+    return {
+      bestWeekday: bestDayIdx >= 0 ? weekdayNames[bestDayIdx] : null,
+      bestDayMins,
+      leastSubName,
+      leastSubMins: leastSubMins === Infinity ? 0 : leastSubMins,
+      topSubName,
+      topSubMins,
+      dueCards,
+      activeCards,
+      totalAllMins,
+    };
+  }, [sessions, activeSubjects, flashcards]);
+
+  // Subject drop / under-threshold alerts
+  const subjectAlerts = useMemo(() => {
+    const alerts: Array<{ subjectId: string; name: string; message: string }> = [];
+    const minPass = custom.gradingRules.enabled ? custom.gradingRules.minPassingScore : 10;
+
+    activeSubjects.forEach((sub) => {
+      const subGrades = validGrades
+        .filter((g) => g.subjectId === sub.id)
+        .sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.createdAt - b.createdAt);
+      if (subGrades.length === 0) return;
+
+      let wSum = 0;
+      let wTot = 0;
+      subGrades.forEach((g) => {
+        const v = g.maxScore > 0 ? (g.score / g.maxScore) * 20 : 0;
+        const w = g.coefficient || 1;
+        wSum += v * w;
+        wTot += w;
+      });
+      const avg = wTot > 0 ? wSum / wTot : null;
+      if (avg !== null && avg < sub.targetAverage) {
+        const diff = (sub.targetAverage - avg).toFixed(1).replace('.', ',');
+        alerts.push({
+          subjectId: sub.id,
+          name: sub.name,
+          message:
+            avg < minPass
+              ? `Moyenne à ${avg.toFixed(1).replace('.', ',')}/20 (sous le seuil ${minPass}/20, objectif ${sub.targetAverage}/20).`
+              : `Moyenne à ${avg.toFixed(1).replace('.', ',')}/20 (${diff} pt sous votre objectif de ${sub.targetAverage}/20).`,
+        });
+      } else if (subGrades.length >= 2) {
+        const last = subGrades[subGrades.length - 1];
+        const prev = subGrades[subGrades.length - 2];
+        const last20 = last.maxScore > 0 ? (last.score / last.maxScore) * 20 : 0;
+        const prev20 = prev.maxScore > 0 ? (prev.score / prev.maxScore) * 20 : 0;
+        if (prev20 - last20 >= 2.5) {
+          alerts.push({
+            subjectId: sub.id,
+            name: sub.name,
+            message: `Baisse récente observée : ${prev20.toFixed(1).replace('.', ',')} → ${last20
+              .toFixed(1)
+              .replace('.', ',')}/20 sur « ${last.title} ».`,
+          });
+        }
+      }
+    });
+    return alerts;
+  }, [activeSubjects, validGrades, custom.gradingRules]);
 
   const chartData = useMemo<Array<{ key: string; label: string; minutes: number }>>(() => {
     if (granularity === 'daily') {
@@ -161,7 +322,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
       totals.set(key, (totals.get(key) || 0) + s.durationMinutes);
     });
     const grandTotal = Array.from(totals.values()).reduce((a, b) => a + b, 0) || 1;
-    const items = subjects.map((sub) => {
+    const items = activeSubjects.map((sub) => {
       const mins = totals.get(sub.id) || 0;
       return {
         id: sub.id,
@@ -182,13 +343,12 @@ export const StatsView: React.FC<StatsViewProps> = ({
       });
     }
     return items.sort((a, b) => b.minutes - a.minutes);
-  }, [sessions, subjects]);
+  }, [sessions, activeSubjects]);
 
-  // Premium #16: Cross Analytics Time vs Grades
   const crossAnalyticsData = useMemo(() => {
-    return subjects
+    return activeSubjects
       .map((sub) => {
-        const subGrades = grades.filter((g) => g.subjectId === sub.id);
+        const subGrades = validGrades.filter((g) => g.subjectId === sub.id);
         let wSum = 0;
         let wTotal = 0;
         subGrades.forEach((g) => {
@@ -211,20 +371,17 @@ export const StatsView: React.FC<StatsViewProps> = ({
         };
       })
       .filter((row) => row.hours > 0 || row.hasGrades);
-  }, [subjects, grades, sessions]);
-
-  const effectiveMonths = hasPremium ? heatmapMonths : 12;
-  const effectiveActivity = hasPremium ? heatmapActivity : 'all';
+  }, [activeSubjects, validGrades, sessions]);
 
   const { heatmapWeeks, heatmapStats } = useMemo(() => {
     const activityByDay = new Map<string, number>();
-    if (effectiveActivity === 'all' || effectiveActivity === 'sessions') {
+    if (heatmapActivity === 'all' || heatmapActivity === 'sessions') {
       filteredSessions.forEach((s) => {
         const key = new Date(s.startedAt).toISOString().slice(0, 10);
         activityByDay.set(key, (activityByDay.get(key) || 0) + s.durationMinutes);
       });
     }
-    if (effectiveActivity === 'all' || effectiveActivity === 'tasks') {
+    if (heatmapActivity === 'all' || heatmapActivity === 'tasks') {
       tasks.forEach((t) => {
         if (t.completedAt && (!subjectFilter || t.subjectId === subjectFilter)) {
           const key = new Date(t.completedAt).toISOString().slice(0, 10);
@@ -232,14 +389,14 @@ export const StatsView: React.FC<StatsViewProps> = ({
         }
       });
     }
-    if (effectiveActivity === 'all') {
+    if (heatmapActivity === 'all') {
       logs.forEach((l) => {
         const key = new Date(l.createdAt).toISOString().slice(0, 10);
         if (!activityByDay.has(key)) activityByDay.set(key, 5);
       });
     }
 
-    const weeksCount = effectiveMonths === 3 ? 13 : effectiveMonths === 6 ? 26 : 52;
+    const weeksCount = heatmapMonths === 3 ? 13 : heatmapMonths === 6 ? 26 : 52;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const totalDays = weeksCount * 7;
@@ -274,7 +431,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
         avgDailyMinutes: Math.round(totalPeriodMinutes / totalDays),
       },
     };
-  }, [filteredSessions, tasks, logs, subjectFilter, effectiveMonths, effectiveActivity]);
+  }, [filteredSessions, tasks, logs, subjectFilter, heatmapMonths, heatmapActivity]);
 
   const cellClass = (mins: number) => {
     if (mins === 0) return 'bg-[var(--surface-muted)]';
@@ -283,6 +440,24 @@ export const StatsView: React.FC<StatsViewProps> = ({
     if (mins < 120) return 'bg-[#D97757] dark:bg-[#B55535]';
     return 'bg-[#C96442] dark:bg-[#D97757]';
   };
+
+  // Weekly automatic natural-language summary
+  const weeklySummaryText = useMemo(() => {
+    const hours = (periodComparison.curMins / 60).toFixed(1).replace('.', ',');
+    const parts: string[] = [
+      `Sur les ${compareWindow} derniers jours, vous avez cumulé ${hours} h de travail réparties sur ${periodComparison.curSessionsCount} session(s) Focus et terminé ${periodComparison.curTasks} devoir(s).`,
+    ];
+    if (studyInsights.topSubName && studyInsights.topSubMins > 0) {
+      parts.push(`Matière la plus travaillée : ${studyInsights.topSubName} (${studyInsights.topSubMins} min).`);
+    }
+    if (studyInsights.leastSubName && activeSubjects.length > 1) {
+      parts.push(`Matière la moins couverte : ${studyInsights.leastSubName} (${studyInsights.leastSubMins} min).`);
+    }
+    if (studyInsights.dueCards > 0) {
+      parts.push(`${studyInsights.dueCards} flashcard(s) sont prêtes pour consolidation.`);
+    }
+    return parts.join(' ');
+  }, [periodComparison, compareWindow, studyInsights, activeSubjects.length]);
 
   return (
     <div className="space-y-8">
@@ -375,6 +550,112 @@ export const StatsView: React.FC<StatsViewProps> = ({
         </div>
       </section>
 
+      {/* Weekly Summary + Period Comparison + Study Balance */}
+      <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-[var(--text)]">
+              Synthèse automatique & Comparaison de périodes
+            </h2>
+            <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">{weeklySummaryText}</p>
+          </div>
+          <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--surface-muted)] shrink-0">
+            <button
+              type="button"
+              onClick={() => setCompareWindow(7)}
+              className={`px-2.5 py-1 rounded text-xs cursor-pointer ${
+                compareWindow === 7
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text)] font-medium'
+                  : 'text-[var(--text-muted)]'
+              }`}
+            >
+              7 j vs 7 j préc.
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompareWindow(30)}
+              className={`px-2.5 py-1 rounded text-xs cursor-pointer ${
+                compareWindow === 30
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text)] font-medium'
+                  : 'text-[var(--text-muted)]'
+              }`}
+            >
+              30 j vs 30 j préc.
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="p-3 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)]">
+            <p className="text-[var(--text-muted)]">Temps ({compareWindow} j)</p>
+            <div className="mt-1 flex items-center justify-between">
+              <span className="font-mono tabular-nums text-sm font-semibold text-[var(--text)]">
+                {periodComparison.curMins} min
+              </span>
+              <span
+                className={`inline-flex items-center gap-0.5 font-mono tabular-nums text-[11px] ${
+                  periodComparison.deltaPct >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-400'
+                }`}
+              >
+                {periodComparison.deltaPct >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                {periodComparison.deltaPct >= 0 ? '+' : ''}
+                {periodComparison.deltaPct}%
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+              Précédent : {periodComparison.prevMins} min · {periodComparison.curTasks} vs {periodComparison.prevTasks} devoir(s)
+            </p>
+          </div>
+
+          <div className="p-3 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)]">
+            <p className="text-[var(--text-muted)]">Meilleur jour de la semaine</p>
+            <p className="mt-1 font-display text-sm font-semibold text-[var(--text)]">
+              {studyInsights.bestWeekday || '—'}
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+              {studyInsights.bestDayMins > 0 ? `${studyInsights.bestDayMins} min cumulées` : 'Aucune session enregistrée'}
+            </p>
+          </div>
+
+          <div className="p-3 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)]">
+            <p className="text-[var(--text-muted)]">Matière à renforcer</p>
+            <p className="mt-1 font-display text-sm font-semibold text-[var(--text)] truncate">
+              {studyInsights.leastSubName || '—'}
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+              {studyInsights.leastSubName ? `${studyInsights.leastSubMins} min travaillées` : 'Ajoutez une matière'}
+            </p>
+          </div>
+
+          <div className="p-3 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)]">
+            <p className="text-[var(--text-muted)]">Équilibre SRS / Focus</p>
+            <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[var(--text)]">
+              {studyInsights.activeCards} cartes · {Math.round(studyInsights.totalAllMins / 60)} h Focus
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+              {studyInsights.dueCards} carte(s) à réviser aujourd’hui
+            </p>
+          </div>
+        </div>
+
+        {subjectAlerts.length > 0 && (
+          <div className="p-3.5 rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/20 space-y-1.5">
+            <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+              <AlertTriangle size={14} /> Alertes par matière ({subjectAlerts.length})
+            </p>
+            <ul className="space-y-1 text-xs text-amber-900 dark:text-amber-200 list-disc pl-5">
+              {subjectAlerts.map((al) => (
+                <li key={al.subjectId}>
+                  <span className="font-semibold">{al.name} :</span> {al.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <section className="lg:col-span-8 p-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
@@ -433,14 +714,13 @@ export const StatsView: React.FC<StatsViewProps> = ({
       </div>
 
       {/* Cross Analytics Time Spent vs Grades */}
+      {(!ext.uiPrefs.hideEmptySections || crossAnalyticsData.length > 0) && (
         <section className="p-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-display text-sm font-semibold text-[var(--text)]">
-                  Analytique croisée · Volume d’étude vs Moyenne obtenue
-                </h3>
-              </div>
+              <h3 className="font-display text-sm font-semibold text-[var(--text)]">
+                Analytique croisée · Volume d’étude vs Moyenne obtenue
+              </h3>
               <p className="text-xs text-[var(--text-muted)]">
                 Comparez vos heures investies en Focus avec votre moyenne sur 20 par matière
               </p>
@@ -475,40 +755,39 @@ export const StatsView: React.FC<StatsViewProps> = ({
             </div>
           )}
         </section>
+      )}
 
       {/* Heatmap */}
       <section className="p-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="font-display text-sm font-semibold text-[var(--text)]">
-                Heatmap d’activité sur {effectiveMonths} mois
-              </h3>
-            </div>
+            <h3 className="font-display text-sm font-semibold text-[var(--text)]">
+              Heatmap d’activité sur {heatmapMonths} mois
+            </h3>
             <p className="text-xs text-[var(--text-muted)]">
               Intensité quotidienne basée sur vos sessions et tâches complétées
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={heatmapMonths}
-                  onChange={(e) => setHeatmapMonths(Number(e.target.value) as 3 | 6 | 12)}
-                  className="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
-                >
-                  <option value={3}>3 mois</option>
-                  <option value={6}>6 mois</option>
-                  <option value={12}>12 mois</option>
-                </select>
-                <select
-                  value={heatmapActivity}
-                  onChange={(e) => setHeatmapActivity(e.target.value as 'all' | 'sessions' | 'tasks')}
-                  className="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
-                >
-                  <option value="all">Toutes activités</option>
-                  <option value="sessions">Sessions Focus uniquement</option>
-                  <option value="tasks">Tâches complétées uniquement</option>
-                </select>
+            <select
+              value={heatmapMonths}
+              onChange={(e) => setHeatmapMonths(Number(e.target.value) as 3 | 6 | 12)}
+              className="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+            >
+              <option value={3}>3 mois</option>
+              <option value={6}>6 mois</option>
+              <option value={12}>12 mois</option>
+            </select>
+            <select
+              value={heatmapActivity}
+              onChange={(e) => setHeatmapActivity(e.target.value as 'all' | 'sessions' | 'tasks')}
+              className="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+            >
+              <option value="all">Toutes activités</option>
+              <option value="sessions">Sessions Focus uniquement</option>
+              <option value="tasks">Tâches complétées uniquement</option>
+            </select>
 
             <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] pl-2">
               <span>Moins</span>
@@ -522,20 +801,20 @@ export const StatsView: React.FC<StatsViewProps> = ({
           </div>
         </div>
 
-          <div className="grid grid-cols-3 gap-3 text-xs font-mono tabular-nums">
-            <div className="p-2.5 rounded border border-[var(--border)] bg-[var(--surface-muted)]">
-              <span className="block text-[11px] font-sans text-[var(--text-muted)]">Jours actifs</span>
-              <span className="font-bold text-[var(--text)]">{heatmapStats.activeDays} j</span>
-            </div>
-            <div className="p-2.5 rounded border border-[var(--border)] bg-[var(--surface-muted)]">
-              <span className="block text-[11px] font-sans text-[var(--text-muted)]">Record journalier</span>
-              <span className="font-bold text-[var(--text)]">{heatmapStats.bestDayMinutes} min</span>
-            </div>
-            <div className="p-2.5 rounded border border-[var(--border)] bg-[var(--surface-muted)]">
-              <span className="block text-[11px] font-sans text-[var(--text-muted)]">Moyenne quotidienne</span>
-              <span className="font-bold text-[var(--text)]">{heatmapStats.avgDailyMinutes} min/j</span>
-            </div>
+        <div className="grid grid-cols-3 gap-3 text-xs font-mono tabular-nums">
+          <div className="p-2.5 rounded border border-[var(--border)] bg-[var(--surface-muted)]">
+            <span className="block text-[11px] font-sans text-[var(--text-muted)]">Jours actifs</span>
+            <span className="font-bold text-[var(--text)]">{heatmapStats.activeDays} j</span>
           </div>
+          <div className="p-2.5 rounded border border-[var(--border)] bg-[var(--surface-muted)]">
+            <span className="block text-[11px] font-sans text-[var(--text-muted)]">Record journalier</span>
+            <span className="font-bold text-[var(--text)]">{heatmapStats.bestDayMinutes} min</span>
+          </div>
+          <div className="p-2.5 rounded border border-[var(--border)] bg-[var(--surface-muted)]">
+            <span className="block text-[11px] font-sans text-[var(--text-muted)]">Moyenne quotidienne</span>
+            <span className="font-bold text-[var(--text)]">{heatmapStats.avgDailyMinutes} min/j</span>
+          </div>
+        </div>
 
         <div className="overflow-x-auto pb-2">
           <div className="inline-flex gap-1">
@@ -556,3 +835,4 @@ export const StatsView: React.FC<StatsViewProps> = ({
     </div>
   );
 };
+

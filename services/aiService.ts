@@ -358,3 +358,59 @@ export async function postNoteToFlashcardsRequest(payload: {
   }
   return data;
 }
+
+export type StudyAssistMode =
+  | 'summary_short'
+  | 'summary_detailed'
+  | 'practice_questions'
+  | 'chapter_plan'
+  | 'simplify';
+
+export async function requestStudyAssist(payload: {
+  mode: StudyAssistMode;
+  title: string;
+  content: string;
+  subjectName: string;
+}): Promise<{ title: string; output: string }> {
+  const headers = await buildAuthHeaders();
+  const res = await fetch('/api/ai/study-assist', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || "Impossible d'obtenir l'aide IA pour ce cours.");
+  }
+  return {
+    title: String(data?.title || 'Synthèse IA'),
+    output: String(data?.output || ''),
+  };
+}
+
+export async function submitUserFeedback(payload: {
+  category: string;
+  subject: string;
+  message: string;
+}): Promise<{ sent: boolean; mailtoHref: string }> {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    throw new Error('Session expirée : veuillez vous reconnecter.');
+  }
+  const res = await fetch('/api/feedback/submit', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || "Impossible d'envoyer votre retour.");
+  }
+  return {
+    sent: Boolean(data?.sent),
+    mailtoHref: String(data?.mailtoHref || ''),
+  };
+}

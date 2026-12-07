@@ -1,13 +1,29 @@
 import React, { useMemo, useState } from 'react';
-import { LeaderboardEntry, Profile } from '../types';
+import { EyeOff } from 'lucide-react';
+import { Flashcard, GradeEntry, LeaderboardEntry, Profile, StudySession, StudyTask } from '../types';
+import { dbService } from '../services/database';
+import { useWorkspaceExtensions } from '../services/workspaceExtensions';
 
 interface LeaderboardViewProps {
   profile: Profile;
   entries: LeaderboardEntry[];
+  sessions?: StudySession[];
+  tasks?: StudyTask[];
+  grades?: GradeEntry[];
+  flashcards?: Flashcard[];
 }
 
-export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entries }) => {
+export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
+  profile,
+  entries,
+  sessions = [],
+  tasks = [],
+  grades = [],
+  flashcards = [],
+}) => {
   const [period, setPeriod] = useState<'weekly' | 'monthly' | 'global'>('global');
+  const [savingAnon, setSavingAnon] = useState(false);
+  const { ext, updateExt } = useWorkspaceExtensions(profile.userId);
 
   const sortedEntries = useMemo(() => {
     const copy = [...entries];
@@ -23,9 +39,36 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
   const levelProgress = Math.round(((profile.xp % 250) / 250) * 100);
   const xpToNext = 250 - (profile.xp % 250);
 
+  const xpBreakdown = useMemo(() => {
+    const focusXp = sessions.reduce((acc, s) => acc + (s.xpEarned || 0), 0);
+    const tasksXp = tasks.filter((t) => t.status === 'DONE').length * 25;
+    const gradesXp = grades.length * 5;
+    const flashcardsXp = flashcards.reduce((acc, c) => acc + c.repetitions * 10, 0);
+    return { focusXp, tasksXp, gradesXp, flashcardsXp };
+  }, [sessions, tasks, grades, flashcards]);
+
+  const handleToggleAnonymous = async (checked: boolean) => {
+    setSavingAnon(true);
+    try {
+      updateExt((prev) => ({
+        ...prev,
+        uiPrefs: {
+          ...prev.uiPrefs,
+          anonymousLeaderboard: checked,
+        },
+      }));
+      await dbService.updateLeaderboardDisplayName(
+        profile.userId,
+        checked ? 'Étudiant anonyme' : profile.fullName
+      );
+    } finally {
+      setSavingAnon(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {/* Level Progress */}
+      {/* Level Progress + XP Breakdown */}
       <section className="p-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -43,6 +86,33 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
         <div className="h-2 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
           <div className="h-full bg-[var(--accent)] transition-all" style={{ width: `${levelProgress}%` }} />
         </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[var(--border)] text-xs">
+          <div>
+            <span className="block text-[var(--text-muted)]">Sessions Focus</span>
+            <span className="font-mono tabular-nums font-semibold text-[var(--text)]">
+              {xpBreakdown.focusXp} XP
+            </span>
+          </div>
+          <div>
+            <span className="block text-[var(--text-muted)]">Devoirs terminés</span>
+            <span className="font-mono tabular-nums font-semibold text-[var(--text)]">
+              {xpBreakdown.tasksXp} XP
+            </span>
+          </div>
+          <div>
+            <span className="block text-[var(--text-muted)]">Notes ajoutées</span>
+            <span className="font-mono tabular-nums font-semibold text-[var(--text)]">
+              {xpBreakdown.gradesXp} XP
+            </span>
+          </div>
+          <div>
+            <span className="block text-[var(--text-muted)]">Flashcards révisées</span>
+            <span className="font-mono tabular-nums font-semibold text-[var(--text)]">
+              {xpBreakdown.flashcardsXp} XP
+            </span>
+          </div>
+        </div>
       </section>
 
       {/* Leaderboard Table */}
@@ -57,25 +127,39 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
             </p>
           </div>
 
-          <div className="flex items-center p-1 rounded-md bg-[var(--surface-muted)] border border-[var(--border)]">
-            {([
-              { id: 'weekly', label: 'Semaine' },
-              { id: 'monthly', label: 'Mois' },
-              { id: 'global', label: 'Global' },
-            ] as const).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setPeriod(tab.id)}
-                className={`px-3 py-1 rounded text-xs font-medium cursor-pointer ${
-                  period === tab.id
-                    ? 'bg-[var(--surface)] text-[var(--text)]'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={ext.uiPrefs.anonymousLeaderboard}
+                disabled={savingAnon}
+                onChange={(e) => handleToggleAnonymous(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <EyeOff size={13} className="text-[var(--text-muted)]" />
+              Masquer mon nom dans le classement
+            </label>
+
+            <div className="flex items-center p-1 rounded-md bg-[var(--surface-muted)] border border-[var(--border)]">
+              {([
+                { id: 'weekly', label: 'Semaine' },
+                { id: 'monthly', label: 'Mois' },
+                { id: 'global', label: 'Global' },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPeriod(tab.id)}
+                  className={`px-3 py-1 rounded text-xs font-medium cursor-pointer ${
+                    period === tab.id
+                      ? 'bg-[var(--surface)] text-[var(--text)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -140,3 +224,4 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
     </div>
   );
 };
+

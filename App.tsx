@@ -26,10 +26,14 @@ import {
   CalendarClock,
   Palette,
   CreditCard,
+  Wrench,
+  ArrowUp,
+  WifiOff,
 } from 'lucide-react';
 import { auth, isFirebaseConfigured } from './firebase';
 import { dbService } from './services/database';
 import { isPremiumActive, mergeCustomization } from './services/planFeatures';
+import { useWorkspaceExtensions } from './services/workspaceExtensions';
 import {
   ActivityLog,
   BackupRecord,
@@ -57,6 +61,7 @@ import { DashboardView } from './components/DashboardView';
 import { GradesView } from './components/GradesView';
 import { ProjectsView } from './components/ProjectsView';
 import { FlashcardsView } from './components/FlashcardsView';
+import { StudyToolsView } from './components/StudyToolsView';
 import { PlanningView } from './components/PlanningView';
 import { StatsView } from './components/StatsView';
 import { LeaderboardView } from './components/LeaderboardView';
@@ -81,6 +86,7 @@ const BASE_NAV_ITEMS: NavItem[] = [
   { id: 'projects', label: 'Devoirs & Matières', icon: FolderKanban },
   { id: 'planning', label: 'Planning Algo & IA', icon: CalendarClock },
   { id: 'flashcards', label: 'Fiches & Flashcards', icon: Layers },
+  { id: 'tools', label: 'Outils d’étude', icon: Wrench },
   { id: 'stats', label: 'Statistiques', icon: BarChart3 },
   { id: 'leaderboard', label: 'Classement', icon: Trophy },
   { id: 'history', label: 'Historique & Backups', icon: History },
@@ -167,6 +173,12 @@ export const App: React.FC = () => {
   const pendingDemoCodeRef = useRef<string | undefined>(undefined);
   const syncedThemeOnBootRef = useRef(false);
 
+  const { ext } = useWorkspaceExtensions(profile?.userId || '');
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [showScrollTop, setShowScrollTop] = useState(false);
+
   const showBanner = useCallback((type: 'ok' | 'err', text: string) => {
     setBanner({ type, text });
     window.setTimeout(() => setBanner(null), 6000);
@@ -194,6 +206,24 @@ export const App: React.FC = () => {
       root.setAttribute('data-radius', 'standard');
     }
   }, [profile]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-text-scale', ext.uiPrefs.textScale || 'md');
+  }, [ext.uiPrefs.textScale]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    const onScroll = () => setShowScrollTop(window.scrollY > 400);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, []);
 
   const handleToggleTheme = useCallback(async () => {
     const next: ThemePreference = theme === 'dark' ? 'light' : 'dark';
@@ -421,6 +451,7 @@ export const App: React.FC = () => {
       flashcardDecks: decks.map(({ userId: _u, ...rest }) => rest),
       flashcards: flashcards.map(({ userId: _u, ...rest }) => rest),
       studySessions: sessions.map(({ userId: _u, ...rest }) => rest),
+      extensions: ext,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -432,7 +463,7 @@ export const App: React.FC = () => {
     a.remove();
     URL.revokeObjectURL(url);
     showBanner('ok', 'Export JSON complet téléchargé.');
-  }, [subjects, grades, tasks, notes, decks, flashcards, sessions, showBanner]);
+  }, [subjects, grades, tasks, notes, decks, flashcards, sessions, ext, showBanner]);
 
   const pendingDemoCount = useMemo(
     () => demoRequests.filter((r) => r.status === 'PENDING').length,
@@ -780,8 +811,16 @@ export const App: React.FC = () => {
           </header>
 
           {/* Status & Connection Banners */}
-          {(connectionWarning || banner) && (
-            <div className="px-4 sm:px-6 pt-4 space-y-2 max-w-7xl w-full mx-auto">
+          {(isOffline || connectionWarning || banner) && (
+            <div className="px-4 sm:px-6 pt-4 space-y-2 max-w-7xl w-full mx-auto print-hidden">
+              {isOffline && (
+                <div className="p-3 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2">
+                  <WifiOff size={15} className="shrink-0" />
+                  <span>
+                    Mode hors ligne détecté — vos outils locaux restent actifs et vos données se resynchroniseront au retour du réseau.
+                  </span>
+                </div>
+              )}
               {connectionWarning && (
                 <div className="p-3 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2">
                   <AlertCircle size={15} className="shrink-0" />
@@ -892,6 +931,10 @@ export const App: React.FC = () => {
               />
             )}
 
+            {activeView === 'tools' && (
+              <StudyToolsView profile={profile} subjects={subjects} />
+            )}
+
             {activeView === 'stats' && (
               <StatsView
                 profile={profile}
@@ -907,7 +950,16 @@ export const App: React.FC = () => {
               />
             )}
 
-            {activeView === 'leaderboard' && <LeaderboardView profile={profile} entries={leaderboard} />}
+            {activeView === 'leaderboard' && (
+              <LeaderboardView
+                profile={profile}
+                entries={leaderboard}
+                sessions={sessions}
+                tasks={tasks}
+                grades={grades}
+                flashcards={flashcards}
+              />
+            )}
 
             {activeView === 'history' && (
               <HistoryView
@@ -980,8 +1032,38 @@ export const App: React.FC = () => {
               />
             )}
           </main>
+          <footer className="px-4 sm:px-6 py-4 border-t border-[var(--border)] text-[11px] text-[var(--text-muted)] flex flex-wrap items-center justify-between gap-3 max-w-7xl w-full mx-auto print-hidden">
+            <span>EVO STUDY · Espace d’étude gratuit et sans distraction</span>
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => setActiveView('settings')}
+                className="hover:text-[var(--text)] underline-offset-2 hover:underline cursor-pointer"
+              >
+                Aide &amp; FAQ
+              </button>
+              <button
+                type="button"
+                onClick={() => setCommandOpen(true)}
+                className="hover:text-[var(--text)] underline-offset-2 hover:underline cursor-pointer"
+              >
+                Palette rapide (Ctrl+K)
+              </button>
+            </div>
+          </footer>
           <MiniMusicPlayer />
         </div>
+
+        {showScrollTop && (
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            aria-label="Revenir en haut de page"
+            className="fixed bottom-20 right-5 z-30 p-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-muted)] shadow-sm cursor-pointer print-hidden"
+          >
+            <ArrowUp size={15} />
+          </button>
+        )}
 
         <CommandPalette
           isOpen={commandOpen}
@@ -991,6 +1073,7 @@ export const App: React.FC = () => {
           theme={theme}
           subjects={subjects}
           tasks={tasks}
+          notes={notes}
           decks={decks}
           onNavigate={setActiveView}
           onSelectSubjectFilter={setSelectedSubjectFilter}

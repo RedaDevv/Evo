@@ -18,6 +18,12 @@ import {
   Sparkles,
   Trash2,
   Loader2,
+  HelpCircle,
+  Send,
+  Keyboard,
+  Lock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   DemoRequest,
@@ -45,6 +51,7 @@ import {
   getUserAiSettings,
   maskApiKey,
   saveUserAiSettings,
+  submitUserFeedback,
   testAiConnection,
 } from '../services/aiService';
 
@@ -130,6 +137,119 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   });
   const [isTestingAi, setIsTestingAi] = useState(false);
   const [aiFeedback, setAiFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Help, FAQ & Feedback state
+  const [faqQuery, setFaqQuery] = useState('');
+  const [openFaqId, setOpenFaqId] = useState<string | null>('free-plan');
+  const [fbCategory, setFbCategory] = useState('SUGGESTION');
+  const [fbSubject, setFbSubject] = useState('');
+  const [fbMessage, setFbMessage] = useState('');
+  const [fbSending, setFbSending] = useState(false);
+  const [fbFeedback, setFbFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+    mailtoHref?: string;
+  } | null>(null);
+  const [guideSteps, setGuideSteps] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(`evo_guide_steps_${profile.userId}`);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const FAQ_ITEMS = useMemo(
+    () => [
+      {
+        id: 'free-plan',
+        q: 'Toutes les fonctionnalités sont-elles vraiment gratuites ?',
+        a: 'Oui. La totalité des outils (notes, devoirs, planning algo & IA, flashcards SM-2, statistiques, personnalisation, outils scientifiques/langues et exports) est accessible gratuitement dès la connexion.',
+      },
+      {
+        id: 'ai-privacy',
+        q: 'Où est stockée ma clé API personnelle (Gemini, OpenAI, Claude, etc.) ?',
+        a: 'Votre clé API reste strictement enregistrée dans le navigateur (localStorage) et n’est jamais écrite dans la base Firestore. Vous pouvez l’effacer en un clic à tout moment.',
+      },
+      {
+        id: 'sm2-srs',
+        q: 'Comment fonctionne la répétition espacée (SM-2) des flashcards ?',
+        a: 'Chaque réponse (« À revoir », « Difficile », « Bien », « Facile ») ajuste automatiquement la date de prochaine révision et le facteur de facilité pour mémoriser durablement avant vos examens.',
+      },
+      {
+        id: 'offline-sync',
+        q: 'Que se passe-t-il si ma connexion Internet coupe pendant une révision ?',
+        a: 'Vos préférences d’interface, fiches de formules, vocabulaire, lectures, examens et brouillon rapide restent conservés localement. Vos données Firestore se resynchronisent dès le retour du réseau.',
+      },
+      {
+        id: 'backups-export',
+        q: 'Comment sauvegarder ou transférer mes données ?',
+        a: 'Rendez-vous dans Historique & Backups pour créer des instantanés, exporter vos notes (.md), flashcards (.csv / .json) ou tout votre espace (.json), puis réimporter en mode Fusionner ou Remplacer.',
+      },
+      {
+        id: 'focus-audio',
+        q: 'Le minuteur Focus et l’audio fonctionnent-ils sans compte Spotify ?',
+        a: 'Oui. Le minuteur Pomodoro/Deep Work, les sons d’ambiance synthétisés localement (pluie, vent, bruit blanc, 40 Hz) et le lecteur audio local fonctionnent de manière 100 % autonome.',
+      },
+    ],
+    []
+  );
+
+  const filteredFaq = useMemo(() => {
+    const q = faqQuery.trim().toLowerCase();
+    if (!q) return FAQ_ITEMS;
+    return FAQ_ITEMS.filter(
+      (item) => item.q.toLowerCase().includes(q) || item.a.toLowerCase().includes(q)
+    );
+  }, [FAQ_ITEMS, faqQuery]);
+
+  const toggleGuideStep = (stepId: string) => {
+    setGuideSteps((prev) => {
+      const next = { ...prev, [stepId]: !prev[stepId] };
+      try {
+        localStorage.setItem(`evo_guide_steps_${profile.userId}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleSendFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (fbSubject.trim().length < 3 || fbMessage.trim().length < 8) {
+      setFbFeedback({
+        type: 'err',
+        text: 'Renseignez un objet (3+ caractères) et un message clair (8+ caractères).',
+      });
+      return;
+    }
+    setFbSending(true);
+    setFbFeedback(null);
+    try {
+      const res = await submitUserFeedback({
+        category: fbCategory,
+        subject: fbSubject.trim(),
+        message: fbMessage.trim(),
+      });
+      setFbSubject('');
+      setFbMessage('');
+      setFbFeedback({
+        type: 'ok',
+        text: res.sent
+          ? 'Message transmis avec succès à l’équipe EVO STUDY. Merci pour votre retour.'
+          : 'Message enregistré. Vous pouvez aussi l’envoyer directement via votre client e-mail ci-dessous.',
+        mailtoHref: res.mailtoHref,
+      });
+    } catch (err: any) {
+      setFbFeedback({
+        type: 'err',
+        text: err?.message || 'Impossible d’envoyer votre message pour le moment.',
+      });
+    } finally {
+      setFbSending(false);
+    }
+  };
 
   useEffect(() => {
     setAdminTab(initialAdminTab);
@@ -737,6 +857,245 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </section>
           )}
+
+          {/* Aide, FAQ, Guide rapide & Contacter l'équipe */}
+          <section className="p-6 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-6">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <HelpCircle size={16} className="text-[var(--accent-primary)]" />
+                  <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                    Aide, Guide rapide, Raccourcis &amp; Contact
+                  </h2>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Prenez en main l’espace de travail, consultez la FAQ ou écrivez directement à l’équipe.
+                </p>
+              </div>
+            </div>
+
+            {/* Guide de démarrage + Raccourcis clavier */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-6 space-y-3">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  Checklist de prise en main rapide
+                </h3>
+                <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-md bg-[var(--bg-elevated)]">
+                  {[
+                    {
+                      id: 'subjects',
+                      label: 'Créer vos matières, coefficients et objectifs (/20)',
+                      view: 'projects' as WorkspaceView,
+                    },
+                    {
+                      id: 'focus',
+                      label: 'Lancer une première session Focus sur le tableau de bord',
+                      view: 'dashboard' as WorkspaceView,
+                    },
+                    {
+                      id: 'cards',
+                      label: 'Rédiger une fiche de cours ou générer des flashcards',
+                      view: 'flashcards' as WorkspaceView,
+                    },
+                    {
+                      id: 'plan',
+                      label: 'Générer votre planning hebdomadaire équilibré',
+                      view: 'planning' as WorkspaceView,
+                    },
+                  ].map((step) => (
+                    <div key={step.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-2.5 text-xs text-[var(--text-primary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(guideSteps[step.id])}
+                          onChange={() => toggleGuideStep(step.id)}
+                          className="accent-[var(--accent-primary)]"
+                        />
+                        <span className={guideSteps[step.id] ? 'line-through text-[var(--text-muted)]' : ''}>
+                          {step.label}
+                        </span>
+                      </label>
+                      {onNavigate && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(step.view)}
+                          className="text-[11px] text-[var(--accent-primary)] hover:underline shrink-0 cursor-pointer"
+                        >
+                          Ouvrir
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 space-y-3">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Keyboard size={14} className="text-[var(--accent-primary)]" />
+                  Raccourcis clavier utiles
+                </h3>
+                <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-md bg-[var(--bg-elevated)] text-xs">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Ouvrir la palette de commandes globale</span>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]">
+                      Ctrl + K / Cmd + K
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Retourner une flashcard en révision</span>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]">
+                      Espace / Entrée
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Noter une flashcard (À revoir → Facile)</span>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]">
+                      Touches 1 à 4
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Fermer les modales &amp; recherches</span>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]">
+                      Échap
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* FAQ interactive */}
+            <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  Questions fréquentes ({filteredFaq.length})
+                </h3>
+                <div className="relative w-full sm:w-64">
+                  <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                  <input
+                    type="text"
+                    value={faqQuery}
+                    onChange={(e) => setFaqQuery(e.target.value)}
+                    placeholder="Chercher dans l’aide…"
+                    className="w-full pl-8 pr-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-md bg-[var(--bg-elevated)]">
+                {filteredFaq.length === 0 ? (
+                  <p className="p-4 text-xs text-center text-[var(--text-muted)]">
+                    Aucune question ne correspond à votre recherche.
+                  </p>
+                ) : (
+                  filteredFaq.map((item) => {
+                    const isOpen = openFaqId === item.id;
+                    return (
+                      <div key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => setOpenFaqId(isOpen ? null : item.id)}
+                          className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/50 cursor-pointer"
+                        >
+                          <span>{item.q}</span>
+                          {isOpen ? (
+                            <ChevronUp size={14} className="text-[var(--text-muted)] shrink-0" />
+                          ) : (
+                            <ChevronDown size={14} className="text-[var(--text-muted)] shrink-0" />
+                          )}
+                        </button>
+                        {isOpen && (
+                          <p className="px-4 pb-3 text-xs text-[var(--text-secondary)] leading-relaxed">
+                            {item.a}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Confidentialité & Contacter l'équipe */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-4 border-t border-[var(--border-subtle)]">
+              <div className="lg:col-span-5 p-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <Lock size={14} className="text-[var(--accent-primary)]" />
+                  <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                    Confidentialité &amp; Stockage transparent
+                  </h3>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  Vos notes, devoirs, matières, flashcards et sessions Focus sont associés uniquement à votre compte vérifié dans Firestore.
+                </p>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  Votre clé API IA, vos fichiers audio locaux et vos préférences d’ergonomie (taille du texte, formules, vocabulaire, routine) restent stockés localement sur cet appareil via <span className="font-mono">localStorage</span> / <span className="font-mono">IndexedDB</span>.
+                </p>
+              </div>
+
+              <form onSubmit={handleSendFeedback} className="lg:col-span-7 space-y-3">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  Contacter l’équipe, signaler un bug ou proposer une idée
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <select
+                    value={fbCategory}
+                    onChange={(e) => setFbCategory(e.target.value)}
+                    className="sm:col-span-4 px-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+                  >
+                    <option value="SUGGESTION">Suggestion</option>
+                    <option value="BUG">Signaler un bug</option>
+                    <option value="QUESTION">Question</option>
+                    <option value="OTHER">Autre</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={fbSubject}
+                    onChange={(e) => setFbSubject(e.target.value)}
+                    placeholder="Objet de votre message…"
+                    className="sm:col-span-8 px-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+                  />
+                </div>
+                <textarea
+                  rows={3}
+                  value={fbMessage}
+                  onChange={(e) => setFbMessage(e.target.value)}
+                  placeholder="Décrivez votre question, suggestion ou anomalie rencontrée…"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="submit"
+                    disabled={fbSending}
+                    className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {fbSending ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                    {fbSending ? 'Envoi…' : 'Envoyer le message'}
+                  </button>
+                  {fbFeedback?.mailtoHref && (
+                    <a
+                      href={fbFeedback.mailtoHref}
+                      className="text-xs text-[var(--accent-primary)] hover:underline inline-flex items-center gap-1"
+                    >
+                      <Mail size={13} /> Ouvrir dans mon client e-mail
+                    </a>
+                  )}
+                </div>
+
+                {fbFeedback && (
+                  <div
+                    className={`px-3 py-2 rounded-md border text-xs flex items-center gap-2 ${
+                      fbFeedback.type === 'ok'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {fbFeedback.type === 'ok' ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                    <span>{fbFeedback.text}</span>
+                  </div>
+                )}
+              </form>
+            </div>
+          </section>
         </>
       )}
 

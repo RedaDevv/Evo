@@ -35,7 +35,7 @@ class FocusAudioEngine {
     this.setVolume(volume);
     this.activeKind = kind;
 
-    if (kind === 'whitenoise' || kind === 'rain' || kind === 'cafe') {
+    if (kind === 'whitenoise' || kind === 'rain' || kind === 'cafe' || kind === 'wind') {
       const bufferSize = this.ctx.sampleRate * 3;
       const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
       const data = buffer.getChannelData(0);
@@ -58,6 +58,15 @@ class FocusAudioEngine {
           data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.06;
           b6 = white * 0.115926;
         }
+      } else if (kind === 'wind') {
+        // Calm modulated breeze sound
+        let lastOut = 0;
+        for (let i = 0; i < bufferSize; i++) {
+          const white = Math.random() * 2 - 1;
+          lastOut = (lastOut + 0.018 * white) / 1.018;
+          const gust = 0.45 + 0.55 * Math.sin((i / this.ctx.sampleRate) * Math.PI * 0.35);
+          data[i] = lastOut * 2.1 * gust;
+        }
       } else {
         // Warm low-murmur cafe room ambience (soft brown noise with gentle slow modulation)
         let lastOut = 0;
@@ -74,10 +83,10 @@ class FocusAudioEngine {
       source.loop = true;
 
       const filter = this.ctx.createBiquadFilter();
-      filter.type = kind === 'cafe' ? 'bandpass' : 'lowpass';
-      filter.frequency.value = kind === 'rain' ? 1100 : kind === 'cafe' ? 420 : 3200;
-      if (kind === 'cafe') {
-        filter.Q.value = 0.7;
+      filter.type = kind === 'cafe' || kind === 'wind' ? 'bandpass' : 'lowpass';
+      filter.frequency.value = kind === 'rain' ? 1100 : kind === 'cafe' ? 420 : kind === 'wind' ? 320 : 3200;
+      if (kind === 'cafe' || kind === 'wind') {
+        filter.Q.value = kind === 'wind' ? 1.1 : 0.7;
       }
 
       source.connect(filter);
@@ -127,6 +136,32 @@ class FocusAudioEngine {
           // ignore
         }
       });
+    }
+  }
+
+  playChime() {
+    try {
+      this.ensureContext();
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const freqs = [523.25, 659.25]; // C5 -> E5 soft calm chime
+      freqs.forEach((freq, idx) => {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const start = now + idx * 0.18;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.08, start + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.7);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.75);
+      });
+    } catch {
+      // ignore audio autoplay restriction
     }
   }
 

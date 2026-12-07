@@ -22,9 +22,13 @@ import {
   CreditCard,
   Printer,
   RefreshCw,
+  Wrench,
+  FileText,
+  Clock,
 } from 'lucide-react';
 import {
   FlashcardDeck,
+  StudyNote,
   StudyTask,
   Subject,
   ThemePreference,
@@ -39,6 +43,7 @@ interface CommandPaletteProps {
   theme: ThemePreference;
   subjects: Subject[];
   tasks: StudyTask[];
+  notes?: StudyNote[];
   decks: FlashcardDeck[];
   onNavigate: (view: WorkspaceView) => void;
   onSelectSubjectFilter: (subjectId: string) => void;
@@ -62,6 +67,8 @@ interface PaletteItem {
   onSelect: () => void;
 }
 
+const RECENT_QUERIES_KEY = 'evo_cmd_recent_queries_v1';
+
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   isOpen,
   onClose,
@@ -70,6 +77,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   theme,
   subjects,
   tasks,
+  notes = [],
   decks,
   onNavigate,
   onSelectSubjectFilter,
@@ -85,6 +93,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [recentQueries, setRecentQueries] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_QUERIES_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const recordRecentQuery = (qText: string) => {
+    const clean = qText.trim();
+    if (!clean) return;
+    setRecentQueries((prev) => {
+      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 5);
+      try {
+        localStorage.setItem(RECENT_QUERIES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -126,6 +156,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         meta: 'Fiches de synthèse et répétition espacée SM-2',
         icon: <Layers size={15} />,
         onSelect: () => onNavigate('flashcards'),
+      },
+      {
+        id: 'nav-tools',
+        group: 'Navigation',
+        label: 'Outils d’étude (Formules, Vocab, Examens, Routine)',
+        meta: 'Sciences, langues & lectures, préparation examens et routine',
+        icon: <Wrench size={15} />,
+        onSelect: () => onNavigate('tools'),
       },
       {
         id: 'nav-stats',
@@ -301,7 +339,59 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onSelect: () => onNavigate('flashcards'),
     }));
 
-    const all = [...actions, ...pages, ...subjectItems, ...taskItems, ...deckItems];
+    const noteItems: PaletteItem[] = notes.slice(0, 12).map((n) => ({
+      id: `note-${n.id}`,
+      group: 'Fiches de cours',
+      label: n.title,
+      meta: n.tags.length > 0 ? n.tags.join(', ') : 'Fiche de synthèse',
+      icon: <FileText size={15} />,
+      onSelect: () => onNavigate('flashcards'),
+    }));
+
+    const toolShortcuts: PaletteItem[] = [
+      {
+        id: 'tool-sciences',
+        group: 'Outils d’étude',
+        label: 'Sciences & Formules',
+        meta: 'Banque de formules, règle de trois, convertisseur & chrono',
+        icon: <Wrench size={15} />,
+        onSelect: () => onNavigate('tools'),
+      },
+      {
+        id: 'tool-languages',
+        group: 'Outils d’étude',
+        label: 'Langues & Lectures',
+        meta: 'Carnet de vocabulaire, quiz et suivi de livres',
+        icon: <Wrench size={15} />,
+        onSelect: () => onNavigate('tools'),
+      },
+      {
+        id: 'tool-exams',
+        group: 'Outils d’étude',
+        label: 'Examens & Concours',
+        meta: 'Compte à rebours, checklists chapitres & sac d’examen',
+        icon: <Wrench size={15} />,
+        onSelect: () => onNavigate('tools'),
+      },
+      {
+        id: 'tool-routine',
+        group: 'Outils d’étude',
+        label: 'Routine & Énergie',
+        meta: 'Check-in du jour, routine matin/soir & bilan quotidien',
+        icon: <Wrench size={15} />,
+        onSelect: () => onNavigate('tools'),
+      },
+    ];
+
+    const all = [
+      ...actions,
+      ...pages,
+      ...toolShortcuts,
+      ...subjectItems,
+      ...taskItems,
+      ...noteItems,
+      ...deckItems,
+    ];
     const q = query.trim().toLowerCase();
     if (!q) return [...actions, ...pages];
     return all.filter(
@@ -317,6 +407,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     theme,
     subjects,
     tasks,
+    notes,
     decks,
     onNavigate,
     onSelectSubjectFilter,
@@ -345,13 +436,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         setSelectedIndex((prev) => (items.length ? (prev - 1 + items.length) % items.length : 0));
       } else if (e.key === 'Enter' && items[selectedIndex]) {
         e.preventDefault();
+        recordRecentQuery(query);
         items[selectedIndex].onSelect();
         onClose();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, items, selectedIndex, onClose]);
+  }, [isOpen, items, selectedIndex, onClose, query]);
 
   if (!isOpen) return null;
 
@@ -390,6 +482,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </button>
         </div>
 
+        {!query.trim() && recentQueries.length > 0 && (
+          <div className="px-4 py-2 border-b border-[var(--border)] bg-[var(--surface-muted)] flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] mr-1">
+              <Clock size={11} /> Récent :
+            </span>
+            {recentQueries.map((rq) => (
+              <button
+                key={rq}
+                type="button"
+                onClick={() => {
+                  setQuery(rq);
+                  setSelectedIndex(0);
+                }}
+                className="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[11px] text-[var(--text)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                {rq}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border)]">
           {items.length === 0 ? (
             <div className="py-10 text-center text-xs text-[var(--text-muted)]">
@@ -404,6 +517,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   type="button"
                   onMouseEnter={() => setSelectedIndex(idx)}
                   onClick={() => {
+                    recordRecentQuery(query);
                     item.onSelect();
                     onClose();
                   }}
@@ -432,7 +546,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         </div>
 
         <div className="px-4 py-2 border-t border-[var(--border)] bg-[var(--surface-muted)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-          <span>↑↓ pour naviguer · Entrée pour exécuter</span>
+          <span>↑↓ naviguer · Entrée exécuter · Ctrl+K ouvrir/fermer</span>
           <span className="font-mono">Échap pour fermer</span>
         </div>
       </div>

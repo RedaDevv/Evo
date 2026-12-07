@@ -16,6 +16,9 @@ import {
   Upload,
   Search,
   FolderPlus,
+  ArrowUp,
+  ArrowDown,
+  Square,
 } from 'lucide-react';
 import { useMusicPlayer } from './MusicPlayerContext';
 import { formatAudioTime } from '../../services/audioLibrary';
@@ -54,6 +57,9 @@ export const MusicPlayerPanel: React.FC = () => {
     cycleRepeatMode,
     toggleFavorite,
     deleteTrack,
+    moveTrack,
+    clearQueue,
+    recentTrackIds,
     createPlaylist,
     deletePlaylist,
     assignTrackPlaylist,
@@ -238,6 +244,17 @@ export const MusicPlayerPanel: React.FC = () => {
                 >
                   {repeatMode === 'one' ? <Repeat1 size={13} /> : <Repeat size={13} />}
                 </button>
+                {currentTrackId && (
+                  <button
+                    type="button"
+                    onClick={clearQueue}
+                    title="Vider la file de lecture"
+                    aria-label="Vider la file de lecture"
+                    className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <Square size={12} />
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -401,6 +418,24 @@ export const MusicPlayerPanel: React.FC = () => {
                         )}
                         <button
                           type="button"
+                          onClick={() => moveTrack(t.id, -1)}
+                          title="Monter dans la liste"
+                          aria-label={`Monter ${t.title}`}
+                          className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                        >
+                          <ArrowUp size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveTrack(t.id, 1)}
+                          title="Descendre dans la liste"
+                          aria-label={`Descendre ${t.title}`}
+                          className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                        >
+                          <ArrowDown size={11} />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => toggleFavorite(t.id)}
                           aria-label="Favori"
                           className={`p-1 rounded cursor-pointer ${
@@ -426,6 +461,26 @@ export const MusicPlayerPanel: React.FC = () => {
               )}
             </div>
           </div>
+
+          {recentTrackIds.length > 0 && (
+            <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-[var(--text-muted)]">Récents :</span>
+              {recentTrackIds.slice(0, 3).map((rid) => {
+                const rt = tracks.find((tr) => tr.id === rid);
+                if (!rt) return null;
+                return (
+                  <button
+                    key={rid}
+                    type="button"
+                    onClick={() => playTrack(rid)}
+                    className="px-2 py-0.5 rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] truncate max-w-[130px] cursor-pointer"
+                  >
+                    {rt.title}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Focus Timer Coordination Option */}
           <label className="flex items-center gap-2 pt-1 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">

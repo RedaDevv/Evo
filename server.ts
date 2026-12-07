@@ -1170,6 +1170,138 @@ Format JSON attendu :
     }
   });
 
+  // Free AI Route 3: Study Assist (short/detailed summary, practice questions, chapter plan, simplify)
+  app.post('/api/ai/study-assist', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        return res.status(401).json({ error: 'Authentification requise.' });
+      }
+      const access = await verifyVerifiedUser(token);
+      if ('error' in access) {
+        return res.status(access.status).json({ error: access.error });
+      }
+
+      const resolved = resolveAiConfig(req);
+      if (resolved.error) {
+        return res.status(400).json({ error: resolved.error });
+      }
+      if (!resolved.config) {
+        return res.status(503).json({
+          error:
+            'Aucune clé API configurée. Ajoutez une clé dans Paramètres > Intelligence Artificielle.',
+        });
+      }
+
+      const { mode, title, content, subjectName } = req.body ?? {};
+      if (typeof content !== 'string' || content.trim().length < 15) {
+        return res.status(400).json({ error: 'Le texte du cours est trop court (minimum 15 caractères).' });
+      }
+
+      const modeInstructions: Record<string, { label: string; prompt: string }> = {
+        summary_short: {
+          label: 'Résumé court',
+          prompt:
+            'Produis un résumé synthétique et structuré en 5 à 7 puces directes (sans blabla) mettant en évidence les définitions et idées clés.',
+        },
+        summary_detailed: {
+          label: 'Synthèse détaillée',
+          prompt:
+            'Produis une fiche de révision complète structurée avec : 1) Idée générale, 2) Notions & définitions précises, 3) Formules/Méthodes, 4) Pièges fréquents.',
+        },
+        practice_questions: {
+          label: "Questions d'entraînement",
+          prompt:
+            'Génère 5 questions d’entraînement progressives (avec leurs réponses brèves en dessous) pour tester la compréhension réelle de ce chapitre.',
+        },
+        chapter_plan: {
+          label: "Plan d'attaque du chapitre",
+          prompt:
+            'Propose un plan d’apprentissage en 4 étapes chronométrées (compréhension, fiche, exercices types, mémorisation active) adapté à ce contenu.',
+        },
+        simplify: {
+          label: 'Explication simple et claire',
+          prompt:
+            'Réexplique ce concept ou ce cours dans un langage très simple, clair, progressif et concret, avec une analogie ou un exemple simple.',
+        },
+      };
+
+      const selected = modeInstructions[String(mode || 'summary_short')] || modeInstructions.summary_short;
+      const userPrompt = `${selected.prompt}
+
+Matière : ${typeof subjectName === 'string' ? subjectName.slice(0, 80) : 'Général'}
+Titre : ${typeof title === 'string' ? title.slice(0, 160) : 'Fiche de cours'}
+
+Contenu :
+${content.slice(0, 24000)}`;
+
+      const rawText = await callMultiProviderText({
+        config: resolved.config,
+        systemInstruction:
+          'Tu es un tuteur universitaire français rigoureux, sobre et pédagogue. Réponds uniquement en texte clair structuré, sans markdown superflu excessif.',
+        userPrompt,
+        expectJson: false,
+      });
+
+      return res.json({
+        title: selected.label,
+        output: rawText.trim(),
+      });
+    } catch (err: any) {
+      console.error('Error in /api/ai/study-assist:', err);
+      return res.status(502).json({
+        error: formatAiErrorMessage(err, "Erreur lors de l'assistance IA."),
+      });
+    }
+  });
+
+  // Feedback / Contact / Feature Request route -> optional notification to admin email + mailto fallback
+  app.post('/api/feedback/submit', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        return res.status(401).json({ error: 'Authentification requise.' });
+      }
+      const access = await verifyVerifiedUser(token);
+      if ('error' in access) {
+        return res.status(access.status).json({ error: access.error });
+      }
+
+      const category = typeof req.body?.category === 'string' ? req.body.category.trim().slice(0, 60) : 'Retour';
+      const subjectLine = typeof req.body?.subject === 'string' ? req.body.subject.trim().slice(0, 120) : '';
+      const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 3000) : '';
+
+      if (message.length < 10) {
+        return res.status(400).json({ error: 'Veuillez détailler votre message (au moins 10 caractères).' });
+      }
+
+      const emailSubject = `EVO STUDY [${category}] — ${subjectLine || 'Message utilisateur'}`;
+      const bodyText = `Expéditeur : ${access.email}\nCatégorie : ${category}\nObjet : ${subjectLine || 'Sans objet'}\n\nMessage :\n${message}`;
+      const html = `<p><strong>Expéditeur :</strong> ${escapeHtml(access.email)}</p><p><strong>Catégorie :</strong> ${escapeHtml(category)}</p><p><strong>Objet :</strong> ${escapeHtml(subjectLine || 'Sans objet')}</p><pre style="font-family:sans-serif;white-space:pre-wrap;">${escapeHtml(message)}</pre>`;
+
+      const mailtoHref = `mailto:${encodeURIComponent(ADMIN_NOTIFICATION_EMAIL)}?subject=${encodeURIComponent(
+        emailSubject
+      )}&body=${encodeURIComponent(bodyText)}`;
+
+      const dispatch = await dispatchTransactionalEmail({
+        to: ADMIN_NOTIFICATION_EMAIL,
+        subject: emailSubject,
+        text: bodyText,
+        html,
+        metadata: { type: 'user_feedback', userEmail: access.email, category },
+      });
+
+      return res.json({
+        sent: dispatch.sent,
+        mailtoHref,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Erreur lors de l'envoi du retour." });
+    }
+  });
+
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {

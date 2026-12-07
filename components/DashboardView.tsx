@@ -9,6 +9,10 @@ import {
   ArrowRight,
   FileText,
   CalendarClock,
+  StickyNote,
+  Trash2,
+  Undo2,
+  Sparkles,
 } from 'lucide-react';
 import {
   AmbientSoundKind,
@@ -27,6 +31,7 @@ import {
 import { dbService } from '../services/database';
 import { focusAudioEngine } from '../services/audioEngine';
 import { isPremiumActive, mergeCustomization } from '../services/planFeatures';
+import { useWorkspaceExtensions } from '../services/workspaceExtensions';
 import { PremiumBadge } from './PremiumGate';
 import { SpotifyFocusBlock } from './Focus/SpotifyFocusBlock';
 import { MusicPlayerPanel } from './Focus/MusicPlayerPanel';
@@ -49,7 +54,8 @@ interface DashboardViewProps {
   onOpenNewNote: () => void;
 }
 
-type LocalTimerMode = StudySessionMode | 'STOPWATCH';
+type LocalTimerMode = StudySessionMode | 'DEEP_90' | 'STOPWATCH';
+type TaskQuickFilter = 'ALL' | 'QUICK_15' | 'DEEP_30' | 'TODAY_PRIORITY';
 
 function formatDuration(minutes: number): string {
   const h = Math.floor(minutes / 60);
@@ -107,6 +113,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const hasPremium = isPremiumActive(profile);
   const custom = useMemo(() => mergeCustomization(profile.customization), [profile.customization]);
+  const { ext, updateExt } = useWorkspaceExtensions(profile.userId);
 
   // Autonomous Focus Timer + Stopwatch State
   const [presetMode, setPresetMode] = useState<LocalTimerMode>('POMODORO');
@@ -122,6 +129,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [timerFeedback, setTimerFeedback] = useState<string | null>(null);
   const [completedCycles, setCompletedCycles] = useState(0);
   const [autoCycle, setAutoCycle] = useState(false);
+  const [showSessionsJournal, setShowSessionsJournal] = useState(false);
+
+  // Quick Filters & Undo Toast for Tasks + Scratchpad Feedback
+  const [taskFilter, setTaskFilter] = useState<TaskQuickFilter>('ALL');
+  const [undoToast, setUndoToast] = useState<{ task: StudyTask; prevStatus: StudyTask['status'] } | null>(null);
+  const [scratchFeedback, setScratchFeedback] = useState<string | null>(null);
 
   const musicPlayer = useMusicPlayer();
 
@@ -133,6 +146,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const workMinutes =
     presetMode === 'CUSTOM'
       ? Math.max(5, Math.min(180, customMinutes))
+      : presetMode === 'DEEP_90'
+      ? 90
       : presetMode === 'STOPWATCH'
       ? 25
       : activeFocusPreset
@@ -140,14 +155,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       : presetMode === 'POMODORO'
       ? 25
       : 50;
-  const breakMinutes =
+  const isLongBreakCycle = (completedCycles + 1) % 4 === 0;
+  const baseBreakMinutes =
     presetMode === 'CUSTOM' || presetMode === 'STOPWATCH'
       ? 5
+      : presetMode === 'DEEP_90'
+      ? 15
       : activeFocusPreset
       ? activeFocusPreset.breakMinutes
       : presetMode === 'POMODORO'
       ? 5
       : 10;
+  const breakMinutes = isLongBreakCycle
+    ? Math.max(baseBreakMinutes, ext.uiPrefs.longBreakMinutes || 15)
+    : baseBreakMinutes;
 
   useEffect(() => {
     if (externalStartTrigger > 0) {
@@ -169,7 +190,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setPhase('work');
     setStopwatchSeconds(0);
     if (mode !== 'STOPWATCH') {
-      const mins = mode === 'POMODORO' ? 25 : mode === 'DEEP_50' ? 50 : customMinutes;
+      const mins =
+        mode === 'POMODORO' ? 25 : mode === 'DEEP_50' ? 50 : mode === 'DEEP_90' ? 90 : customMinutes;
       setSecondsLeft(mins * 60);
     }
   };
@@ -200,8 +222,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const endedAt = Date.now();
     sessionStartRef.current = null;
     musicPlayer.handleFocusWorkCompleted();
+    if (ext.uiPrefs.focusSoundChime) {
+      focusAudioEngine.playChime();
+    }
     setCompletedCycles((c) => c + 1);
-    const firestoreMode: StudySessionMode = presetMode === 'STOPWATCH' ? 'CUSTOM' : presetMode;
+    const firestoreMode: StudySessionMode =
+      presetMode === 'STOPWATCH' || presetMode === 'DEEP_90' ? 'CUSTOM' : presetMode;
     try {
       const xp = await dbService.recordStudySession(profile, {
         subjectId: selectedSubjectId || null,
@@ -238,6 +264,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setPhase('break');
       setSecondsLeft(breakMinutes * 60);
     } else {
+      if (ext.uiPrefs.focusSoundChime) {
+        focusAudioEngine.playChime();
+      }
       if (autoCycle) {
         sessionStartRef.current = Date.now();
       } else {
@@ -246,7 +275,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setPhase('work');
       setSecondsLeft(workMinutes * 60);
     }
-  }, [isRunning, presetMode, secondsLeft, phase, workMinutes, breakMinutes, autoCycle]);
+  }, [isRunning, presetMode, secondsLeft, phase, workMinutes, breakMinutes, autoCycle, ext.uiPrefs.focusSoundChime]);
 
   const handleToggleRun = () => {
     if (!isRunning) {
@@ -352,22 +381,105 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const upcomingTasks = useMemo(() => {
     const weight = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    const todayIso = new Date().toISOString().slice(0, 10);
     return tasks
-      .filter((t) => t.status !== 'DONE')
+      .filter((t) => {
+        if (t.status === 'DONE') return false;
+        if (taskFilter === 'QUICK_15') return t.estimatedMinutes <= 15;
+        if (taskFilter === 'DEEP_30') return t.estimatedMinutes >= 30;
+        if (taskFilter === 'TODAY_PRIORITY') {
+          return t.priority === 'HIGH' || (t.dueDate && t.dueDate <= todayIso);
+        }
+        return true;
+      })
       .sort((a, b) => {
         if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
         if (a.dueDate) return -1;
         if (b.dueDate) return 1;
         return weight[a.priority] - weight[b.priority];
       })
-      .slice(0, 6);
-  }, [tasks]);
+      .slice(0, 8);
+  }, [tasks, taskFilter]);
 
   const subjectNameMap = useMemo(() => {
     const map = new Map<string, Subject>();
     subjects.forEach((s) => map.set(s.id, s));
     return map;
   }, [subjects]);
+
+  const recommendedAction = useMemo(() => {
+    const openTasks = tasks
+      .filter((t) => t.status !== 'DONE')
+      .sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+    if (openTasks.length > 0) {
+      const next = openTasks[0];
+      const subName = next.subjectId ? subjectNameMap.get(next.subjectId)?.name : null;
+      return {
+        label: next.title,
+        meta: `${subName ? `${subName} · ` : ''}${next.estimatedMinutes} min${next.dueDate ? ` · échéance ${next.dueDate}` : ''}`,
+        actionLabel: 'Ouvrir les devoirs',
+        view: 'projects' as WorkspaceView,
+      };
+    }
+    if (dueCardsCount > 0) {
+      return {
+        label: `Réviser ${dueCardsCount} flashcard${dueCardsCount > 1 ? 's' : ''} due${dueCardsCount > 1 ? 's' : ''}`,
+        meta: 'Consolidation mémoire active (SM-2)',
+        actionLabel: 'Lancer la révision',
+        view: 'flashcards' as WorkspaceView,
+      };
+    }
+    return null;
+  }, [tasks, subjectNameMap, dueCardsCount]);
+
+  const handleCompleteTaskWithUndo = async (task: StudyTask) => {
+    const prevStatus = task.status;
+    await dbService.updateTask(profile, task, { status: 'DONE' });
+    setUndoToast({ task, prevStatus });
+    window.setTimeout(() => {
+      setUndoToast((cur) => (cur?.task.id === task.id ? null : cur));
+    }, 6000);
+  };
+
+  const handleUndoTaskComplete = async () => {
+    if (!undoToast) return;
+    await dbService.updateTask(profile, undoToast.task, { status: undoToast.prevStatus });
+    setUndoToast(null);
+  };
+
+  const handleScratchConvertToTask = async () => {
+    const text = ext.scratchpadText.trim();
+    if (!text) return;
+    const firstLine = text.split('\n')[0].slice(0, 120);
+    await dbService.createTask(profile.userId, {
+      title: firstLine,
+      description: text.slice(0, 900),
+      subjectId: selectedSubjectId || null,
+      type: 'HOMEWORK',
+      priority: 'MEDIUM',
+      status: 'TODO',
+      dueDate: null,
+      estimatedMinutes: 30,
+    });
+    updateExt((prev) => ({ ...prev, scratchpadText: '' }));
+    setScratchFeedback('Converti en devoir.');
+    setTimeout(() => setScratchFeedback(null), 3500);
+  };
+
+  const handleScratchConvertToNote = async () => {
+    const text = ext.scratchpadText.trim();
+    if (!text) return;
+    const firstLine = text.split('\n')[0].slice(0, 100) || 'Note rapide';
+    await dbService.createStudyNote(profile.userId, {
+      subjectId: selectedSubjectId || null,
+      title: firstLine,
+      content: text.slice(0, 20000),
+      tags: ['Brouillon'],
+    });
+    updateExt((prev) => ({ ...prev, scratchpadText: '' }));
+    setScratchFeedback('Enregistré comme fiche de cours.');
+    setTimeout(() => setScratchFeedback(null), 3500);
+  };
 
   const weeklySubjectProgress = useMemo(() => {
     const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -389,6 +501,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const canSaveNow =
     presetMode === 'STOPWATCH' ? stopwatchSeconds > 0 : phase === 'work' && secondsLeft < workMinutes * 60;
   const currentLevel = Math.floor(profile.xp / 250) + 1;
+  const showOnboardingBanner =
+    !ext.uiPrefs.hideEmptySections && (subjects.length === 0 || tasks.length === 0 || sessions.length === 0);
 
   return (
     <div className="space-y-8">
@@ -434,6 +548,74 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Light Onboarding Guide when workspace is starting */}
+      {showOnboardingBanner && (
+        <section className="px-5 py-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-[var(--text)]">Démarrage rapide de votre espace</p>
+            <p className="text-xs text-[var(--text-muted)]">
+              Complétez ces repères pour structurer votre semaine d’étude.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigate('projects')}
+              className={`px-2.5 py-1 rounded border cursor-pointer ${
+                subjects.length > 0
+                  ? 'border-emerald-300 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--border)] text-[var(--text)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {subjects.length > 0 ? '✓ ' : '1. '}Créer une matière
+            </button>
+            <button
+              type="button"
+              onClick={onOpenNewTask}
+              className={`px-2.5 py-1 rounded border cursor-pointer ${
+                tasks.length > 0
+                  ? 'border-emerald-300 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--border)] text-[var(--text)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {tasks.length > 0 ? '✓ ' : '2. '}Ajouter un devoir
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleRun}
+              className={`px-2.5 py-1 rounded border cursor-pointer ${
+                sessions.length > 0
+                  ? 'border-emerald-300 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--border)] text-[var(--text)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {sessions.length > 0 ? '✓ ' : '3. '}Lancer 1ère session Focus
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Calm Next Recommended Action Strip */}
+      {!ext.uiPrefs.essentialMode && recommendedAction && (
+        <section className="px-5 py-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles size={14} className="text-[var(--accent)] shrink-0" />
+            <div className="min-w-0 text-xs">
+              <span className="text-[var(--text-muted)] mr-1.5">Prochaine action recommandée :</span>
+              <span className="font-semibold text-[var(--text)]">{recommendedAction.label}</span>
+              <span className="text-[var(--text-muted)] ml-2">({recommendedAction.meta})</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate(recommendedAction.view)}
+            className="text-xs font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            {recommendedAction.actionLabel} <ArrowRight size={12} />
+          </button>
+        </section>
+      )}
 
       {/* Unified 5-Metric Hairline Strip */}
       {isWidgetVisible('kpis') && (
@@ -536,7 +718,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="inline-flex flex-wrap items-center gap-1">
                 {custom.focusPresets.map((fp, idx) => {
                   const active =
-                    presetMode !== 'CUSTOM' && presetMode !== 'STOPWATCH' && selectedPresetIdx === idx;
+                    presetMode !== 'CUSTOM' &&
+                    presetMode !== 'DEEP_90' &&
+                    presetMode !== 'STOPWATCH' &&
+                    selectedPresetIdx === idx;
                   return (
                     <button
                       key={fp.id}
@@ -552,6 +737,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => handleModeChange('DEEP_90')}
+                  className={`px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer whitespace-nowrap tabular-nums border ${
+                    presetMode === 'DEEP_90'
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] font-medium'
+                      : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  90/15
+                </button>
                 <button
                   type="button"
                   onClick={() => handleModeChange('CUSTOM')}
@@ -580,6 +776,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {([
                   { id: 'POMODORO', label: '25/5' },
                   { id: 'DEEP_50', label: '50/10' },
+                  { id: 'DEEP_90', label: '90/15' },
                   { id: 'CUSTOM', label: 'Libre' },
                   { id: 'STOPWATCH', label: 'Chrono' },
                 ] as const).map((m) => (
@@ -689,6 +886,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               <RotateCcw size={13} /> Réinitialiser
             </button>
+            {sessions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowSessionsJournal((v) => !v)}
+                className="px-3 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap"
+              >
+                {showSessionsJournal ? 'Masquer journal' : `Journal (${Math.min(sessions.length, 5)})`}
+              </button>
+            )}
             {canSaveNow && (
               <button
                 type="button"
@@ -699,6 +905,56 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             )}
           </div>
+
+          {showSessionsJournal && sessions.length > 0 && (
+            <div className="pt-3 border-t border-[var(--border)] space-y-2">
+              <p className="text-xs font-medium text-[var(--text)]">Sessions récentes & Bilan rapide</p>
+              <div className="divide-y divide-[var(--border)]">
+                {sessions.slice(0, 5).map((s) => {
+                  const subName = s.subjectId ? subjectNameMap.get(s.subjectId)?.name || 'Cours' : 'Travail général';
+                  const journalNote = ext.sessionJournalNotes[s.id] || '';
+                  return (
+                    <div key={s.id} className="py-2 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-[var(--text)]">
+                          {subName} · <span className="tabular-nums">{s.durationMinutes} min</span>
+                          {s.chapterLabel ? ` · ${s.chapterLabel}` : ''}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                            {new Date(s.startedAt).toLocaleDateString('fr-FR')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => dbService.deleteStudySession(profile.userId, s.id)}
+                            aria-label="Supprimer cette session"
+                            className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        value={journalNote}
+                        onChange={(e) =>
+                          updateExt((prev) => ({
+                            ...prev,
+                            sessionJournalNotes: {
+                              ...prev.sessionJournalNotes,
+                              [s.id]: e.target.value,
+                            },
+                          }))
+                        }
+                        placeholder="Note après session : ce qui a été compris ou reste à revoir..."
+                        className="w-full px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--bg-elevated)] text-[11px] text-[var(--text)]"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Ambient Audio + Discreet Spotify + Recent Notes Snapshot */}
@@ -721,6 +977,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {([
                 { id: 'none', label: 'Silence' },
                 { id: 'rain', label: 'Pluie calme' },
+                { id: 'wind', label: 'Vent doux' },
                 { id: 'whitenoise', label: 'Bruit blanc' },
                 { id: 'cafe', label: 'Café neutre' },
                 { id: 'neutral_40hz', label: '40 Hz' },
@@ -759,66 +1016,110 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <SpotifyFocusBlock isDark={theme === 'dark'} />
           </div>
 
-          {/* Unboxed recent notes & latest grade snapshot */}
-          <div className="pt-4 border-t border-[var(--border)] space-y-3">
-            <div className="flex items-center justify-between text-xs">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text)]">
-                <FileText size={13} className="text-[var(--text-muted)]" />
-                Fiches récentes ({notes.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => onNavigate('flashcards')}
-                className="text-[var(--accent)] hover:underline cursor-pointer"
-              >
-                Tout voir
-              </button>
-            </div>
-
-            {notes.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">
-                Centralisez vos synthèses de cours par matière.
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--border)]">
-                {notes.slice(0, 2).map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => onNavigate('flashcards')}
-                    className="w-full py-2 flex items-center justify-between text-left text-xs hover:text-[var(--accent)] transition-colors cursor-pointer"
-                  >
-                    <span className="font-medium text-[var(--text)] truncate pr-3">{n.title}</span>
-                    <span className="text-[var(--text-muted)] shrink-0">
-                      {n.subjectId ? subjectNameMap.get(n.subjectId)?.name || 'Cours' : 'Général'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between pt-2 border-t border-[var(--border)] text-xs">
-              <span className="text-[var(--text-muted)]">Dernière note saisie</span>
-              {grades[0] ? (
-                <span className="tabular-nums font-medium text-[var(--text)]">
-                  {grades[0].score} / {grades[0].maxScore} · {subjectNameMap.get(grades[0].subjectId)?.name || ''}
+          {/* Quick Scratchpad + Unboxed recent notes & latest grade snapshot */}
+          {!ext.uiPrefs.essentialMode && (
+            <div className="pt-4 border-t border-[var(--border)] space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text)]">
+                  <StickyNote size={13} className="text-[var(--text-muted)]" />
+                  Brouillon rapide
                 </span>
-              ) : (
+                <div className="flex items-center gap-2">
+                  {scratchFeedback && (
+                    <span className="text-[11px] text-emerald-700 dark:text-emerald-400">{scratchFeedback}</span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!ext.scratchpadText.trim()}
+                    onClick={handleScratchConvertToTask}
+                    className="text-[11px] text-[var(--accent)] hover:underline disabled:opacity-40 cursor-pointer"
+                  >
+                    → Devoir
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!ext.scratchpadText.trim()}
+                    onClick={handleScratchConvertToNote}
+                    className="text-[11px] text-[var(--accent)] hover:underline disabled:opacity-40 cursor-pointer"
+                  >
+                    → Fiche
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={2}
+                value={ext.scratchpadText}
+                onChange={(e) =>
+                  updateExt((prev) => ({ ...prev, scratchpadText: e.target.value }))
+                }
+                placeholder="Notez une idée, un théorème ou un rappel à transformer en devoir ou fiche..."
+                className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)] resize-none focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              />
+            </div>
+          )}
+
+          {/* Unboxed recent notes & latest grade snapshot */}
+          {(!ext.uiPrefs.hideEmptySections || notes.length > 0 || grades.length > 0) && (
+            <div className="pt-4 border-t border-[var(--border)] space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text)]">
+                  <FileText size={13} className="text-[var(--text-muted)]" />
+                  Fiches récentes ({notes.length})
+                </span>
                 <button
                   type="button"
-                  onClick={onOpenNewGrade}
+                  onClick={() => onNavigate('flashcards')}
                   className="text-[var(--accent)] hover:underline cursor-pointer"
                 >
-                  Saisir une note
+                  Tout voir
                 </button>
+              </div>
+
+              {notes.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Centralisez vos synthèses de cours par matière.
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--border)]">
+                  {notes.slice(0, 2).map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => onNavigate('flashcards')}
+                      className="w-full py-2 flex items-center justify-between text-left text-xs hover:text-[var(--accent)] transition-colors cursor-pointer"
+                    >
+                      <span className="font-medium text-[var(--text)] truncate pr-3">{n.title}</span>
+                      <span className="text-[var(--text-muted)] shrink-0">
+                        {n.subjectId ? subjectNameMap.get(n.subjectId)?.name || 'Cours' : 'Général'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               )}
+
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--border)] text-xs">
+                <span className="text-[var(--text-muted)]">Dernière note saisie</span>
+                {grades[0] ? (
+                  <span className="tabular-nums font-medium text-[var(--text)]">
+                    {grades[0].score} / {grades[0].maxScore} · {subjectNameMap.get(grades[0].subjectId)?.name || ''}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenNewGrade}
+                    className="text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    Saisir une note
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
         </section>
       </div>
 
       {/* Premium #14: Weekly Subject Goal Hours Progress (flattened, unboxed items) */}
-      {hasPremium && subjects.length > 0 && isWidgetVisible('weakSubjects') && (
+      {!ext.uiPrefs.essentialMode && hasPremium && subjects.length > 0 && isWidgetVisible('weakSubjects') && (
         <section className="p-6 sm:p-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -853,7 +1154,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Upcoming Deadlines & Priority Tasks — harmonized continuous light surface, subtle #E2DFD5 border, no double frame */}
-      {isWidgetVisible('upcomingTasks') && (
+      {isWidgetVisible('upcomingTasks') && (!ext.uiPrefs.hideEmptySections || upcomingTasks.length > 0 || taskFilter !== 'ALL') && (
         <section className="p-6 sm:p-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-[var(--border)]">
             <div className="flex items-center gap-2.5">
@@ -867,12 +1168,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {([
+                { id: 'ALL', label: 'Tout' },
+                { id: 'QUICK_15', label: '≤ 15 min' },
+                { id: 'DEEP_30', label: '≥ 30 min' },
+                { id: 'TODAY_PRIORITY', label: 'Priorités' },
+              ] as const).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setTaskFilter(f.id)}
+                  className={`px-2 py-1 rounded text-[11px] border cursor-pointer transition-colors ${
+                    taskFilter === f.id
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] font-medium'
+                      : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
               {hasPremium && (
                 <button
                   type="button"
                   onClick={() => onNavigate('planning')}
-                  className="text-xs text-[var(--text-secondary)] hover:text-[var(--text)] hover:underline cursor-pointer whitespace-nowrap"
+                  className="text-xs text-[var(--text-secondary)] hover:text-[var(--text)] hover:underline cursor-pointer whitespace-nowrap ml-1"
                 >
                   Planning IA
                 </button>
@@ -887,10 +1207,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
+          {undoToast && (
+            <div className="px-3.5 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs flex items-center justify-between gap-3">
+              <span className="text-[var(--text-secondary)]">
+                Devoir terminé : <span className="font-medium text-[var(--text)]">{undoToast.task.title}</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleUndoTaskComplete}
+                className="inline-flex items-center gap-1 font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                <Undo2 size={12} /> Annuler
+              </button>
+            </div>
+          )}
+
           {upcomingTasks.length === 0 ? (
             <div className="py-6 text-center space-y-1.5">
               <p className="text-sm font-medium text-[var(--text)]">
-                Aucun devoir ni contrôle en attente.
+                Aucun devoir ni contrôle en attente pour ce filtre.
               </p>
               <p className="text-xs text-[var(--text-muted)]">
                 Ajoutez vos prochains examens ou devoirs pour garder une vue claire de la semaine.
@@ -909,7 +1244,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div className="flex items-center gap-3 min-w-0">
                       <button
                         type="button"
-                        onClick={() => dbService.updateTask(profile, task, { status: 'DONE' })}
+                        onClick={() => handleCompleteTaskWithUndo(task)}
                         title="Marquer comme terminé"
                         className="w-4 h-4 rounded border border-[var(--border-strong)] hover:border-[var(--accent)] flex items-center justify-center text-transparent hover:text-[var(--accent)] transition-colors shrink-0 cursor-pointer"
                       >

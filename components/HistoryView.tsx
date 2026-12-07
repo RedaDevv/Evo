@@ -13,8 +13,7 @@ import {
   Subject,
 } from '../types';
 import { dbService } from '../services/database';
-import { isPremiumActive } from '../services/planFeatures';
-import { PremiumBadge, PremiumGateCard } from './PremiumGate';
+import { useWorkspaceExtensions } from '../services/workspaceExtensions';
 import { PrintableReportModal } from './PrintableReportModal';
 
 interface HistoryViewProps {
@@ -64,17 +63,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   sessions,
   logs,
   backups,
-  onUpgradeBilling,
-  onRequestDemo,
-  onActivateCode,
 }) => {
-  const hasPremium = isPremiumActive(profile);
+  const { ext, importExtensions } = useWorkspaceExtensions(profile.userId);
   const [logSearch, setLogSearch] = useState('');
   const [entityFilter, setEntityFilter] = useState('ALL');
   const [backupLabel, setBackupLabel] = useState('');
   const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [exportSubjectId, setExportSubjectId] = useState('');
+  const [pendingImport, setPendingImport] = useState<{
+    fileName: string;
+    data: any;
+    counts: { subjects: number; grades: number; tasks: number; notes: number; decks: number; flashcards: number };
+  } | null>(null);
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
+  const [importingBusy, setImportingBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const showStatus = (type: 'ok' | 'err', text: string) => {
@@ -88,6 +92,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return m;
   }, [subjects]);
 
+  const deckNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    decks.forEach((d) => m.set(d.id, d.title));
+    return m;
+  }, [decks]);
+
   const handleExportJson = () => {
     const payload = {
       version: 2,
@@ -99,6 +109,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       flashcardDecks: decks.map(({ userId: _u, ...rest }) => rest),
       flashcards: flashcards.map(({ userId: _u, ...rest }) => rest),
       studySessions: sessions.map(({ userId: _u, ...rest }) => rest),
+      extensions: ext,
     };
     triggerDownload(
       `evo-study-export-${new Date().toISOString().slice(0, 10)}.json`,
@@ -106,6 +117,30 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       'application/json'
     );
     showStatus('ok', 'Export JSON complet téléchargé.');
+  };
+
+  const handleExportSingleSubjectJson = () => {
+    if (!exportSubjectId) return;
+    const sub = subjects.find((s) => s.id === exportSubjectId);
+    if (!sub) return;
+    const subDecks = decks.filter((d) => d.subjectId === exportSubjectId);
+    const subDeckIds = new Set(subDecks.map((d) => d.id));
+    const payload = {
+      version: 2,
+      exportedAt: Date.now(),
+      subjects: [sub].map(({ userId: _u, ...rest }) => rest),
+      grades: grades.filter((g) => g.subjectId === exportSubjectId).map(({ userId: _u, ...rest }) => rest),
+      tasks: tasks.filter((t) => t.subjectId === exportSubjectId).map(({ userId: _u, ...rest }) => rest),
+      studyNotes: notes.filter((n) => n.subjectId === exportSubjectId).map(({ userId: _u, ...rest }) => rest),
+      flashcardDecks: subDecks.map(({ userId: _u, ...rest }) => rest),
+      flashcards: flashcards.filter((c) => subDeckIds.has(c.deckId)).map(({ userId: _u, ...rest }) => rest),
+    };
+    triggerDownload(
+      `evo-matiere-${sub.name.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json'
+    );
+    showStatus('ok', `Export sélectif « ${sub.name} » téléchargé.`);
   };
 
   const handleExportGradesCsv = () => {
@@ -181,6 +216,66 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     showStatus('ok', 'Export CSV des sessions téléchargé.');
   };
 
+  const handleExportFlashcardsCsv = () => {
+    const headers = ['deck', 'front', 'back', 'tag', 'easeFactor', 'intervalDays', 'repetitions'];
+    const rows = flashcards.map((c) =>
+      [
+        deckNameMap.get(c.deckId) || c.deckId,
+        c.front,
+        c.back,
+        c.tag || '',
+        c.easeFactor.toFixed(2),
+        c.intervalDays,
+        c.repetitions,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+    triggerDownload(
+      `evo-study-flashcards-${new Date().toISOString().slice(0, 10)}.csv`,
+      [headers.join(','), ...rows].join('\n'),
+      'text/csv;charset=utf-8'
+    );
+    showStatus('ok', 'Export CSV des flashcards téléchargé.');
+  };
+
+  const handleExportNotesMarkdown = () => {
+    const md = notes
+      .map((n) => {
+        const subName = n.subjectId ? subjectNameMap.get(n.subjectId) || 'Général' : 'Général';
+        return `# ${n.title}\n> Matière : ${subName} · Tags : ${n.tags.join(', ') || 'Aucun'}\n\n${n.content}\n`;
+      })
+      .join('\n---\n\n');
+    triggerDownload(
+      `evo-study-fiches-${new Date().toISOString().slice(0, 10)}.md`,
+      md || '# Aucune fiche de cours\n',
+      'text/markdown;charset=utf-8'
+    );
+    showStatus('ok', 'Export Markdown des fiches de cours téléchargé.');
+  };
+
+  const handleExportNotesCsv = () => {
+    const headers = ['id', 'subject', 'title', 'tags', 'content', 'updatedAt'];
+    const rows = notes.map((n) =>
+      [
+        n.id,
+        n.subjectId ? subjectNameMap.get(n.subjectId) || '' : '',
+        n.title,
+        n.tags.join(' | '),
+        n.content,
+        new Date(n.updatedAt).toISOString(),
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+    triggerDownload(
+      `evo-study-fiches-${new Date().toISOString().slice(0, 10)}.csv`,
+      [headers.join(','), ...rows].join('\n'),
+      'text/csv;charset=utf-8'
+    );
+    showStatus('ok', 'Export CSV des fiches téléchargé.');
+  };
+
   const handleCreateBackup = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -236,12 +331,52 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       ) {
         throw new Error('Structure JSON non reconnue pour EVO STUDY.');
       }
-      await dbService.restoreWorkspaceSnapshot(profile.userId, parsed);
-      showStatus('ok', 'Import JSON validé et restauré dans Firestore.');
+      setPendingImport({
+        fileName: file.name,
+        data: parsed,
+        counts: {
+          subjects: Array.isArray(parsed.subjects) ? parsed.subjects.length : 0,
+          grades: Array.isArray(parsed.grades) ? parsed.grades.length : 0,
+          tasks: Array.isArray(parsed.tasks) ? parsed.tasks.length : 0,
+          notes: Array.isArray(parsed.studyNotes) ? parsed.studyNotes.length : 0,
+          decks: Array.isArray(parsed.flashcardDecks) ? parsed.flashcardDecks.length : 0,
+          flashcards: Array.isArray(parsed.flashcards) ? parsed.flashcards.length : 0,
+        },
+      });
     } catch (err: any) {
       showStatus('err', err?.message || 'Fichier JSON invalide.');
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmPendingImport = async () => {
+    if (!pendingImport) return;
+    setImportingBusy(true);
+    try {
+      if (importMode === 'replace') {
+        await dbService.createBackupSnapshot(
+          profile,
+          `Sauvegarde auto avant remplacement (${new Date().toLocaleDateString('fr-FR')})`,
+          { subjects, grades, tasks, notes, decks, flashcards, sessions, existingCount: backups.length }
+        );
+        await dbService.clearUserWorkspaceForReplace(profile.userId);
+      }
+      await dbService.restoreWorkspaceSnapshot(profile.userId, pendingImport.data);
+      if (pendingImport.data.extensions && typeof pendingImport.data.extensions === 'object') {
+        importExtensions(pendingImport.data.extensions, importMode);
+      }
+      setPendingImport(null);
+      showStatus(
+        'ok',
+        importMode === 'replace'
+          ? 'Espace remplacé (instantané de sécurité sauvegardé au préalable).'
+          : 'Données fusionnées avec votre espace existant.'
+      );
+    } catch (err: any) {
+      showStatus('err', err?.message || 'Erreur lors de l’import.');
+    } finally {
+      setImportingBusy(false);
     }
   };
 
@@ -276,11 +411,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             Portabilité · Export & Import
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Téléchargez vos notes de classe, devoirs, fiches et sessions ou importez une archive JSON vérifiée
+            Téléchargez vos notes de classe, devoirs, fiches, flashcards ou importez une archive JSON vérifiée
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleExportJson}
@@ -291,23 +426,44 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           <button
             type="button"
             onClick={handleExportGradesCsv}
-            className="px-3.5 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Download size={14} /> Notes CSV
+            <Download size={13} /> Notes CSV
           </button>
           <button
             type="button"
             onClick={handleExportTasksCsv}
-            className="px-3.5 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Download size={14} /> Devoirs CSV
+            <Download size={13} /> Devoirs CSV
           </button>
           <button
             type="button"
             onClick={handleExportSessionsCsv}
-            className="px-3.5 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Download size={14} /> Sessions CSV
+            <Download size={13} /> Sessions CSV
+          </button>
+          <button
+            type="button"
+            onClick={handleExportFlashcardsCsv}
+            className="px-3 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download size={13} /> Flashcards CSV
+          </button>
+          <button
+            type="button"
+            onClick={handleExportNotesMarkdown}
+            className="px-3 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download size={13} /> Fiches (.md)
+          </button>
+          <button
+            type="button"
+            onClick={handleExportNotesCsv}
+            className="px-3 py-2 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download size={13} /> Fiches CSV
           </button>
           <button
             type="button"
@@ -331,6 +487,86 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             className="hidden"
           />
         </div>
+
+        {/* Single-Subject Selective JSON Export */}
+        {subjects.length > 0 && (
+          <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center gap-2">
+            <span className="text-xs text-[var(--text-muted)]">Export sélectif par matière :</span>
+            <select
+              value={exportSubjectId}
+              onChange={(e) => setExportSubjectId(e.target.value)}
+              className="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+            >
+              <option value="">Choisir une matière…</option>
+              {subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!exportSubjectId}
+              onClick={handleExportSingleSubjectJson}
+              className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] disabled:opacity-40 cursor-pointer"
+            >
+              Exporter matière (JSON)
+            </button>
+          </div>
+        )}
+
+        {/* Import Preview + Merge vs Replace Choice */}
+        {pendingImport && (
+          <div className="p-4 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-[var(--accent-ink)]">
+                Aperçu de l’archive « {pendingImport.fileName} »
+              </p>
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                className="text-xs text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+              >
+                Annuler
+              </button>
+            </div>
+            <p className="font-mono tabular-nums text-xs text-[var(--text)]">
+              {pendingImport.counts.subjects} matière(s) · {pendingImport.counts.grades} note(s) ·{' '}
+              {pendingImport.counts.tasks} devoir(s) · {pendingImport.counts.notes} fiche(s) ·{' '}
+              {pendingImport.counts.decks} paquet(s) · {pendingImport.counts.flashcards} carte(s)
+            </p>
+            <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text)]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  name="importMode"
+                  checked={importMode === 'merge'}
+                  onChange={() => setImportMode('merge')}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Fusionner avec mes données actuelles</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  name="importMode"
+                  checked={importMode === 'replace'}
+                  onChange={() => setImportMode('replace')}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Remplacer tout l’espace (crée une sauvegarde auto avant)</span>
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={importingBusy}
+              onClick={handleConfirmPendingImport}
+              className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white cursor-pointer"
+            >
+              {importingBusy ? 'Importation…' : `Confirmer (${importMode === 'merge' ? 'Fusion' : 'Remplacement'})`}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Firestore Snapshots */}
@@ -508,3 +744,4 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     </div>
   );
 };
+

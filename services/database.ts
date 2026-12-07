@@ -585,6 +585,9 @@ export const dbService = {
       const lbSnap = await getDoc(doc(db, 'leaderboard', profile.userId));
       const prevWeekly = lbSnap.exists() ? Number(lbSnap.data().weeklyXp || 0) : 0;
       const prevMonthly = lbSnap.exists() ? Number(lbSnap.data().monthlyXp || 0) : 0;
+      const existingDisplayName = lbSnap.exists() ? String(lbSnap.data().displayName || '') : '';
+      const lbDisplayName =
+        existingDisplayName === 'Étudiant anonyme' ? 'Étudiant anonyme' : profile.fullName;
 
       const batch = writeBatch(db);
       batch.update(doc(db, 'profiles', profile.userId), {
@@ -597,7 +600,7 @@ export const dbService = {
         doc(db, 'leaderboard', profile.userId),
         {
           userId: profile.userId,
-          displayName: profile.fullName,
+          displayName: lbDisplayName,
           xp: newXp,
           weeklyXp: prevWeekly + deltaXp,
           monthlyXp: prevMonthly + deltaXp,
@@ -1650,6 +1653,15 @@ export const dbService = {
     }
   },
 
+  async deleteStudySession(userId: string, sessionId: string) {
+    try {
+      await deleteDoc(doc(db, 'studySessions', sessionId));
+      await this.logActivity(userId, 'FOCUS', 'STUDY_SESSION_DELETED', 'studySessions', sessionId, 'Session Focus supprimée');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `studySessions/${sessionId}`);
+    }
+  },
+
   // ---------------- TEMPLATES & CLONING ----------------
   subscribeTemplates(profile: Profile, callback: (items: StudyTemplate[]) => void) {
     const isMod = profile.role === 'MODERATOR' || profile.role === 'ADMIN';
@@ -1849,7 +1861,12 @@ export const dbService = {
 
   // ---------------- LEADERBOARD ----------------
   subscribeLeaderboard(callback: (items: LeaderboardEntry[]) => void) {
-    const q = query(collection(db, 'leaderboard'), orderBy('xp', 'desc'), limit(50));
+    const q = query(
+      collection(db, 'leaderboard'),
+      where('xp', '>=', 0),
+      orderBy('xp', 'desc'),
+      limit(50)
+    );
     return onSnapshot(
       q,
       (snap) => {
@@ -1871,6 +1888,18 @@ export const dbService = {
       },
       (error) => handleFirestoreError(error, OperationType.LIST, 'leaderboard')
     );
+  },
+
+  async updateLeaderboardDisplayName(userId: string, displayName: string) {
+    const clean = displayName.trim().slice(0, 120) || 'Étudiant';
+    try {
+      await updateDoc(doc(db, 'leaderboard', userId), {
+        displayName: clean,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `leaderboard/${userId}`);
+    }
   },
 
   // ---------------- ACTIVITY LOGS ----------------
@@ -2152,6 +2181,21 @@ export const dbService = {
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'backups');
+    }
+  },
+
+  async clearUserWorkspaceForReplace(userId: string) {
+    const cols = ['flashcards', 'flashcardDecks', 'studyNotes', 'tasks', 'grades', 'subjects'] as const;
+    try {
+      for (const colName of cols) {
+        const snap = await getDocs(query(collection(db, colName), where('userId', '==', userId), limit(450)));
+        if (snap.empty) continue;
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'workspace');
     }
   },
 

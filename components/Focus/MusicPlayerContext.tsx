@@ -49,6 +49,9 @@ interface MusicPlayerContextValue {
   cycleRepeatMode: () => void;
   toggleFavorite: (id: string) => void;
   deleteTrack: (id: string) => Promise<void>;
+  moveTrack: (id: string, dir: -1 | 1) => void;
+  clearQueue: () => void;
+  recentTrackIds: string[];
   createPlaylist: (name: string) => StudyPlaylist | null;
   deletePlaylist: (id: string) => void;
   assignTrackPlaylist: (trackId: string, playlistId: string) => void;
@@ -85,6 +88,15 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [miniPlayerCollapsed, setMiniPlayerCollapsed] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [recentTrackIds, setRecentTrackIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('evo_music_recent_ids');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadedTrackIdRef = useRef<string | null>(null);
@@ -182,6 +194,15 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         if (autoplay) {
           await audio.play();
           setIsPlaying(true);
+          setRecentTrackIds((prev) => {
+            const next = [trackId, ...prev.filter((id) => id !== trackId)].slice(0, 6);
+            try {
+              localStorage.setItem('evo_music_recent_ids', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
         } else {
           setIsPlaying(false);
         }
@@ -472,6 +493,28 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [currentTrackId, revokeCurrentObjectUrl]
   );
 
+  const moveTrack = useCallback((id: string, dir: -1 | 1) => {
+    setTracks((prev) => {
+      const idx = prev.findIndex((t) => t.id === id);
+      if (idx < 0) return prev;
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  }, []);
+
+  const clearQueue = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setCurrentTrackId(null);
+  }, []);
+
   const createPlaylist = useCallback((rawName: string): StudyPlaylist | null => {
     const name = rawName.trim();
     if (!name) return null;
@@ -544,6 +587,9 @@ export const MusicPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     cycleRepeatMode,
     toggleFavorite,
     deleteTrack,
+    moveTrack,
+    clearQueue,
+    recentTrackIds,
     createPlaylist,
     deletePlaylist,
     assignTrackPlaylist,

@@ -28,6 +28,7 @@ import {
 import { AssessmentType, GradeEntry, Profile, Subject } from '../types';
 import { dbService } from '../services/database';
 import { isPremiumActive, mergeCustomization } from '../services/planFeatures';
+import { useWorkspaceExtensions } from '../services/workspaceExtensions';
 import { PremiumBadge, PremiumGateCard } from './PremiumGate';
 
 interface GradesViewProps {
@@ -75,10 +76,17 @@ export const GradesView: React.FC<GradesViewProps> = ({
 }) => {
   const hasPremium = isPremiumActive(profile);
   const custom = useMemo(() => mergeCustomization(profile.customization), [profile.customization]);
+  const { ext, updateExt } = useWorkspaceExtensions(profile.userId);
   const [periodFilter, setPeriodFilter] = useState<string>('ALL');
+  const [typeFilter, setTypeFilter] = useState<string>('ALL');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
   const [sortField, setSortField] = useState<'date' | 'subject' | 'score20' | 'coefficient'>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [inlineSimSubjectId, setInlineSimSubjectId] = useState<string | null>(null);
+  const [inlineSimScore, setInlineSimScore] = useState<string>('16');
+  const [inlineSimCoeff, setInlineSimCoeff] = useState<string>('1');
 
   // Grade modal state
   const [gradeModalOpen, setGradeModalOpen] = useState(false);
@@ -86,6 +94,8 @@ export const GradesView: React.FC<GradesViewProps> = ({
   const [gradeSubjectId, setGradeSubjectId] = useState('');
   const [gradeTitle, setGradeTitle] = useState('');
   const [gradeAssessmentType, setGradeAssessmentType] = useState<AssessmentType>('DS');
+  const [gradeSpecialTag, setGradeSpecialTag] = useState<'ORAL' | 'MOCK_EXAM' | ''>('');
+  const [gradeExempt, setGradeExempt] = useState(false);
   const [gradeScore, setGradeScore] = useState('15');
   const [gradeMaxScore, setGradeMaxScore] = useState('20');
   const [gradeCoeff, setGradeCoeff] = useState('1');
@@ -151,13 +161,25 @@ export const GradesView: React.FC<GradesViewProps> = ({
     return Array.from(set);
   }, [grades]);
 
+  const exemptSet = useMemo(() => new Set(ext.exemptGradeIds), [ext.exemptGradeIds]);
+
   const filteredGrades = useMemo(() => {
     return grades.filter((g) => {
       if (selectedSubjectFilter && g.subjectId !== selectedSubjectFilter) return false;
       if (periodFilter !== 'ALL' && g.period !== periodFilter) return false;
+      if (typeFilter !== 'ALL') {
+        const tag = ext.gradeTags[g.id] || '';
+        if (typeFilter === 'ORAL' || typeFilter === 'MOCK_EXAM') {
+          if (tag !== typeFilter) return false;
+        } else if ((g.assessmentType || 'DS') !== typeFilter) {
+          return false;
+        }
+      }
+      if (dateFrom && (g.date || '') < dateFrom) return false;
+      if (dateTo && (g.date || '') > dateTo) return false;
       return true;
     });
-  }, [grades, selectedSubjectFilter, periodFilter]);
+  }, [grades, selectedSubjectFilter, periodFilter, typeFilter, dateFrom, dateTo, ext.gradeTags]);
 
   const sortedFilteredGrades = useMemo(() => {
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -196,11 +218,14 @@ export const GradesView: React.FC<GradesViewProps> = ({
     return base;
   };
 
-  // Averages per subject (respecting periodFilter & Premium grading rules)
+  // Averages per subject (respecting periodFilter, exempt grades & grading rules)
   const subjectStats = useMemo(() => {
     return subjects.map((sub) => {
       const subGrades = grades.filter(
-        (g) => g.subjectId === sub.id && (periodFilter === 'ALL' || g.period === periodFilter)
+        (g) =>
+          g.subjectId === sub.id &&
+          (periodFilter === 'ALL' || g.period === periodFilter) &&
+          !exemptSet.has(g.id)
       );
       let weightedSum = 0;
       let weightTotal = 0;
@@ -239,12 +264,13 @@ export const GradesView: React.FC<GradesViewProps> = ({
         max20,
         spread20,
         gap,
+        weightedSum,
         weightTotal,
         isEliminatory,
         isBelowPass,
       };
     });
-  }, [subjects, grades, periodFilter, hasPremium, custom.gradingRules]);
+  }, [subjects, grades, periodFilter, hasPremium, custom.gradingRules, exemptSet]);
 
   // Global weighted & unweighted averages (subject coefficients apply across subjects)
   const globalMetrics = useMemo(() => {
@@ -260,16 +286,25 @@ export const GradesView: React.FC<GradesViewProps> = ({
       totalSubCoeff += subCoeff;
     });
 
-    const periodGrades = grades.filter((g) => periodFilter === 'ALL' || g.period === periodFilter);
+    const periodGrades = grades.filter(
+      (g) => (periodFilter === 'ALL' || g.period === periodFilter) && !exemptSet.has(g.id)
+    );
     const simpleSum = periodGrades.reduce((acc, g) => acc + toOutOf20(g.score, g.maxScore), 0);
 
     const globalWeighted = totalSubCoeff > 0 ? weightedSum / totalSubCoeff : null;
-    const globalTarget = totalSubCoeff > 0 ? targetWeightedSum / totalSubCoeff : null;
+    const customPeriodTarget = periodFilter !== 'ALL' ? ext.periodTargets[periodFilter] : undefined;
+    const globalTarget =
+      customPeriodTarget !== undefined
+        ? customPeriodTarget
+        : totalSubCoeff > 0
+        ? targetWeightedSum / totalSubCoeff
+        : null;
     const globalSimple = periodGrades.length > 0 ? simpleSum / periodGrades.length : null;
 
+    const countedFiltered = filteredGrades.filter((g) => !exemptSet.has(g.id));
     let min20: number | null = null;
     let max20: number | null = null;
-    filteredGrades.forEach((g) => {
+    countedFiltered.forEach((g) => {
       const v = toOutOf20(g.score, g.maxScore);
       min20 = min20 === null ? v : Math.min(min20, v);
       max20 = max20 === null ? v : Math.max(max20, v);
@@ -277,7 +312,9 @@ export const GradesView: React.FC<GradesViewProps> = ({
     const spread20 = min20 !== null && max20 !== null ? max20 - min20 : null;
 
     // Trend vs previous grade chronologically
-    const chrono = [...filteredGrades].sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.createdAt - b.createdAt);
+    const chrono = [...countedFiltered].sort(
+      (a, b) => (a.date || '').localeCompare(b.date || '') || a.createdAt - b.createdAt
+    );
     let trendDelta: number | null = null;
     if (chrono.length >= 2) {
       const last = toOutOf20(chrono[chrono.length - 1].score, chrono[chrono.length - 1].maxScore);
@@ -293,9 +330,38 @@ export const GradesView: React.FC<GradesViewProps> = ({
       max20,
       spread20,
       trendDelta,
-      count: filteredGrades.length,
+      count: countedFiltered.length,
     };
-  }, [subjectStats, grades, filteredGrades, periodFilter]);
+  }, [subjectStats, grades, filteredGrades, periodFilter, exemptSet, ext.periodTargets]);
+
+  const periodComparison = useMemo(() => {
+    return periods.map((p) => {
+      const items = grades.filter((g) => g.period === p && !exemptSet.has(g.id));
+      let sum = 0;
+      let wSum = 0;
+      items.forEach((g) => {
+        const subCoeff = subjectMap.get(g.subjectId)?.coefficient || 1;
+        const w = (g.coefficient || 1) * subCoeff;
+        sum += toOutOf20(g.score, g.maxScore) * w;
+        wSum += w;
+      });
+      const avg = wSum > 0 ? sum / wSum : null;
+      const target = ext.periodTargets[p] ?? 14;
+      return { period: p, count: items.length, avg, target };
+    });
+  }, [periods, grades, exemptSet, subjectMap, ext.periodTargets]);
+
+  const toggleGradeExempt = (gradeId: string) => {
+    updateExt((prev) => {
+      const exists = prev.exemptGradeIds.includes(gradeId);
+      return {
+        ...prev,
+        exemptGradeIds: exists
+          ? prev.exemptGradeIds.filter((id) => id !== gradeId)
+          : [...prev.exemptGradeIds, gradeId],
+      };
+    });
+  };
 
   // Charts Data
   const evolutionChartData = useMemo(() => {
@@ -420,6 +486,8 @@ export const GradesView: React.FC<GradesViewProps> = ({
       setGradeSubjectId(grade.subjectId);
       setGradeTitle(grade.title);
       setGradeAssessmentType(grade.assessmentType || 'DS');
+      setGradeSpecialTag(ext.gradeTags[grade.id] || '');
+      setGradeExempt(exemptSet.has(grade.id));
       setGradeScore(String(grade.score));
       setGradeMaxScore(String(grade.maxScore));
       setGradeCoeff(String(grade.coefficient));
@@ -431,6 +499,8 @@ export const GradesView: React.FC<GradesViewProps> = ({
       setGradeSubjectId(selectedSubjectFilter || subjects[0]?.id || '');
       setGradeTitle('');
       setGradeAssessmentType('DS');
+      setGradeSpecialTag('');
+      setGradeExempt(false);
       setGradeScore('15');
       setGradeMaxScore('20');
       setGradeCoeff('1');
@@ -455,12 +525,26 @@ export const GradesView: React.FC<GradesViewProps> = ({
       date: gradeDate || new Date().toISOString().slice(0, 10),
       notes: gradeNotes.trim() || null,
     };
+    let targetGradeId = editingGrade?.id || '';
     if (editingGrade) {
       await dbService.updateGrade(profile.userId, editingGrade.id, payload);
       notify('Note mise à jour.');
     } else {
-      await dbService.createGrade(profile, payload);
+      const createdId = await dbService.createGrade(profile, payload);
+      if (createdId) targetGradeId = createdId;
       notify('Note enregistrée (+5 XP).');
+    }
+    if (targetGradeId) {
+      updateExt((prev) => ({
+        ...prev,
+        gradeTags: {
+          ...prev.gradeTags,
+          [targetGradeId]: gradeSpecialTag,
+        },
+        exemptGradeIds: gradeExempt
+          ? Array.from(new Set([...prev.exemptGradeIds, targetGradeId]))
+          : prev.exemptGradeIds.filter((id) => id !== targetGradeId),
+      }));
     }
     setGradeModalOpen(false);
   };
@@ -584,6 +668,38 @@ export const GradesView: React.FC<GradesViewProps> = ({
               </option>
             ))}
           </select>
+
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            className="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+          >
+            <option value="ALL">Tous types</option>
+            {ASSESSMENT_TYPES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.id}
+              </option>
+            ))}
+            <option value="ORAL">Oral</option>
+            <option value="MOCK_EXAM">Examen blanc</option>
+          </select>
+
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            title="Date de début"
+            aria-label="Date de début"
+            className="px-2 py-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] font-mono text-xs text-[var(--text)]"
+          />
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            title="Date de fin"
+            aria-label="Date de fin"
+            className="px-2 py-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] font-mono text-xs text-[var(--text)]"
+          />
 
           <button
             type="button"
@@ -721,9 +837,14 @@ export const GradesView: React.FC<GradesViewProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {subjectStats.map(({ subject, count, avg, min20, max20, spread20, gap, isEliminatory, isBelowPass }) => {
+              {subjectStats.map(({ subject, count, avg, min20, max20, spread20, gap, weightedSum, weightTotal, isEliminatory, isBelowPass }) => {
                 const isSelected = selectedSubjectFilter === subject.id;
                 const progressPct = avg !== null ? Math.min(100, Math.round((avg / 20) * 100)) : 0;
+                const isInlineSim = inlineSimSubjectId === subject.id;
+                const simScoreNum = Math.max(0, Math.min(20, Number(inlineSimScore) || 0));
+                const simCoeffNum = Math.max(0.5, Number(inlineSimCoeff) || 1);
+                const simulatedAvg =
+                  (weightedSum + simScoreNum * simCoeffNum) / (weightTotal + simCoeffNum);
                 return (
                   <div
                     key={subject.id}
@@ -759,6 +880,14 @@ export const GradesView: React.FC<GradesViewProps> = ({
                         <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)] mr-1">
                           Coeff. {subject.coefficient}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => setInlineSimSubjectId(isInlineSim ? null : subject.id)}
+                          title="Simuler une note rapide"
+                          className="px-1.5 py-0.5 rounded border border-[var(--border)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+                        >
+                          Simuler
+                        </button>
                         <button
                           type="button"
                           onClick={() => openSubjectModal(subject)}
@@ -802,11 +931,110 @@ export const GradesView: React.FC<GradesViewProps> = ({
                         ? ` · Min ${min20.toFixed(1)} · Max ${max20.toFixed(1)} · Écart ${spread20.toFixed(1)}`
                         : ' enregistrée'}
                     </p>
+
+                    {isInlineSim && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={0}
+                            max={20}
+                            step={0.5}
+                            value={inlineSimScore}
+                            onChange={(e) => setInlineSimScore(e.target.value)}
+                            className="w-14 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--bg)] font-mono text-[var(--text)]"
+                          />
+                          <span className="text-[var(--text-muted)]">/20 · coeff</span>
+                          <input
+                            type="number"
+                            min={0.5}
+                            max={10}
+                            step={0.5}
+                            value={inlineSimCoeff}
+                            onChange={(e) => setInlineSimCoeff(e.target.value)}
+                            className="w-12 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--bg)] font-mono text-[var(--text)]"
+                          />
+                        </div>
+                        <span className="font-mono font-semibold text-[var(--accent-ink)]">
+                          → {simulatedAvg.toFixed(2).replace('.', ',')} / 20
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           </section>
+
+          {/* Per-Period Targets & Semester Comparison */}
+          {periodComparison.length > 0 && (
+            <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[var(--text)]">
+                    Comparaison par période & Objectifs (/20)
+                  </h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Définissez une moyenne cible spécifique pour chaque trimestre ou semestre
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {periodComparison.map((item) => {
+                  const delta = item.avg !== null ? item.avg - item.target : null;
+                  return (
+                    <div
+                      key={item.period}
+                      className="p-3.5 rounded-md border border-[var(--border)] bg-[var(--bg)] space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[var(--text)]">{item.period}</span>
+                        <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                          {item.count} note{item.count > 1 ? 's' : ''}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between">
+                        <span className="font-mono tabular-nums text-base font-bold text-[var(--text)]">
+                          {formatScore20(item.avg)}
+                        </span>
+                        {delta !== null && (
+                          <span
+                            className={`font-mono tabular-nums text-[11px] font-medium ${
+                              delta >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {delta >= 0 ? '+' : ''}
+                            {delta.toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                      <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                        <span>Objectif période</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={20}
+                          step={0.5}
+                          value={ext.periodTargets[item.period] ?? 14}
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.min(20, Number(e.target.value) || 0));
+                            updateExt((prev) => ({
+                              ...prev,
+                              periodTargets: { ...prev.periodTargets, [item.period]: val },
+                            }));
+                          }}
+                          className="w-16 px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--surface)] font-mono tabular-nums text-[var(--text)] text-right"
+                        />
+                      </label>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Charts & Grade Simulator */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1304,8 +1532,10 @@ export const GradesView: React.FC<GradesViewProps> = ({
                     {sortedFilteredGrades.map((g) => {
                       const sub = subjectMap.get(g.subjectId);
                       const val20 = toOutOf20(g.score, g.maxScore);
+                      const isExempt = exemptSet.has(g.id);
+                      const specialTag = ext.gradeTags[g.id] || '';
                       return (
-                        <tr key={g.id} className="hover:bg-[var(--surface-muted)]">
+                        <tr key={g.id} className={`hover:bg-[var(--surface-muted)] ${isExempt ? 'opacity-65' : ''}`}>
                           <td className="py-3 px-5 font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap">
                             {g.date || '—'}
                           </td>
@@ -1319,17 +1549,32 @@ export const GradesView: React.FC<GradesViewProps> = ({
                             </span>
                           </td>
                           <td className="py-3 px-5">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[var(--text-muted)]">
                                 {g.assessmentType || 'DS'}
                               </span>
+                              {specialTag === 'ORAL' && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--text-secondary)]">
+                                  Oral
+                                </span>
+                              )}
+                              {specialTag === 'MOCK_EXAM' && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded border border-[var(--accent-border)] text-[var(--accent-ink)]">
+                                  Examen blanc
+                                </span>
+                              )}
+                              {isExempt && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300">
+                                  Dispensé
+                                </span>
+                              )}
                               <p className="font-medium text-[var(--text)]">{g.title}</p>
                             </div>
                             {g.notes && <p className="text-[11px] text-[var(--text-muted)]">{g.notes}</p>}
                           </td>
                           <td className="py-3 px-5 text-[var(--text-muted)]">{g.period}</td>
                           <td className="py-3 px-5 text-right font-mono tabular-nums whitespace-nowrap">
-                            <span className="font-semibold text-[var(--text)]">
+                            <span className={`font-semibold ${isExempt ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)]'}`}>
                               {g.score} / {g.maxScore}
                             </span>
                             {g.maxScore !== 20 && (
@@ -1342,6 +1587,14 @@ export const GradesView: React.FC<GradesViewProps> = ({
                             {g.coefficient}
                           </td>
                           <td className="py-3 px-5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => toggleGradeExempt(g.id)}
+                              title={isExempt ? 'Réintégrer dans les moyennes' : 'Exclure des moyennes (Dispensé / Absent)'}
+                              className="px-2 py-0.5 rounded border border-[var(--border)] text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer mr-1.5"
+                            >
+                              {isExempt ? 'Compter' : 'Dispenser'}
+                            </button>
                             <button
                               type="button"
                               onClick={() => openGradeModal(g)}
@@ -1487,16 +1740,40 @@ export const GradesView: React.FC<GradesViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium mb-1">Date</label>
-                <input
-                  type="date"
-                  required
-                  value={gradeDate}
-                  onChange={(e) => setGradeDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] font-mono tabular-nums text-xs text-[var(--text)]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={gradeDate}
+                    onChange={(e) => setGradeDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] font-mono tabular-nums text-xs text-[var(--text)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Mention / Catégorie optionnelle</label>
+                  <select
+                    value={gradeSpecialTag}
+                    onChange={(e) => setGradeSpecialTag(e.target.value as 'ORAL' | 'MOCK_EXAM' | '')}
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                  >
+                    <option value="">Standard</option>
+                    <option value="ORAL">Oral / Soutenance</option>
+                    <option value="MOCK_EXAM">Examen blanc / Concours</option>
+                  </select>
+                </div>
               </div>
+
+              <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={gradeExempt}
+                  onChange={(e) => setGradeExempt(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Dispensé / Absent (exclure du calcul des moyennes)</span>
+              </label>
 
               <div>
                 <label className="block text-xs font-medium mb-1">Remarques / Points à retravailler (optionnel)</label>

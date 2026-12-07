@@ -370,7 +370,7 @@ service cloud.firestore {
 
     match /leaderboard/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
-      allow list: if isSignedIn() && existing().userId is string && existing().xp is number;
+      allow list: if isSignedIn() && existing().xp >= 0 && request.query.limit <= 50;
       allow create: if isValidId(userId) &&
         isVerified() &&
         isOwner(userId) &&

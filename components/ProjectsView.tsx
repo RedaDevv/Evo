@@ -13,18 +13,30 @@ import {
   X,
   Check,
   CheckCircle2,
+  ArrowUp,
+  ArrowDown,
+  Archive,
+  ArchiveRestore,
+  Layers,
+  History,
+  Eye,
+  Repeat,
 } from 'lucide-react';
 import {
+  ChapterStatus,
   Profile,
   StudySession,
   StudyTask,
   StudyTemplate,
   Subject,
+  TaskEnergyLevel,
   TaskPriority,
+  TaskRecurrence,
   TaskStatus,
   TaskType,
 } from '../types';
 import { dbService } from '../services/database';
+import { useWorkspaceExtensions } from '../services/workspaceExtensions';
 
 interface ProjectsViewProps {
   profile: Profile;
@@ -98,12 +110,23 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onSubjectFilterChange,
   externalNewTaskSignal,
 }) => {
+  const { ext, updateExt } = useWorkspaceExtensions(profile.userId);
   const [viewMode, setViewMode] = useState<'list' | 'kanban'>('list');
   const [searchQuery, setSearchQuery] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | TaskPriority>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | TaskType>('ALL');
+  const [energyFilter, setEnergyFilter] = useState<'ALL' | TaskEnergyLevel>('ALL');
+  const [sortBy, setSortBy] = useState<'dueDate' | 'priority' | 'subject' | 'duration' | 'status'>('dueDate');
   const [deadlineFilter, setDeadlineFilter] = useState<DeadlineFilter>('ALL');
   const [showTemplatesPanel, setShowTemplatesPanel] = useState(false);
+  const [showArchivedSubjects, setShowArchivedSubjects] = useState(false);
+  const [activeSubjectDetailId, setActiveSubjectDetailId] = useState<string | null>(null);
+  const [newChapterTitle, setNewChapterTitle] = useState('');
+  const [newChapterMinutes, setNewChapterMinutes] = useState(60);
+  const [expandedSubtasksTaskId, setExpandedSubtasksTaskId] = useState<string | null>(null);
+  const [inlineSubtaskText, setInlineSubtaskText] = useState('');
+  const [showCompletedHistory, setShowCompletedHistory] = useState(false);
+  const [previewTemplate, setPreviewTemplate] = useState<StudyTemplate | null>(null);
 
   // Quick Add Inline State
   const [quickTitle, setQuickTitle] = useState('');
@@ -131,6 +154,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [taskStatus, setTaskStatus] = useState<TaskStatus>('TODO');
   const [taskDueDate, setTaskDueDate] = useState('');
   const [taskMinutes, setTaskMinutes] = useState(45);
+  const [taskRecurrence, setTaskRecurrence] = useState<TaskRecurrence>('NONE');
+  const [taskEnergy, setTaskEnergy] = useState<TaskEnergyLevel>('DEEP');
 
   // New Template Modal
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
@@ -216,6 +241,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setTaskStatus(task.status);
       setTaskDueDate(task.dueDate || '');
       setTaskMinutes(task.estimatedMinutes);
+      setTaskRecurrence(ext.taskRecurrence[task.id] || 'NONE');
+      setTaskEnergy(ext.taskEnergy[task.id] || (task.estimatedMinutes <= 15 ? 'QUICK' : 'DEEP'));
     } else {
       setEditingTask(null);
       setTaskTitle('');
@@ -226,6 +253,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       setTaskStatus('TODO');
       setTaskDueDate('');
       setTaskMinutes(45);
+      setTaskRecurrence('NONE');
+      setTaskEnergy('DEEP');
     }
     setTaskModalOpen(true);
   };
@@ -233,6 +262,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const handleSaveTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!taskTitle.trim()) return;
+    let savedId = editingTask?.id || '';
     if (editingTask) {
       await dbService.updateTask(profile, editingTask, {
         title: taskTitle,
@@ -246,7 +276,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       });
       notify('Devoir / tâche mis à jour.');
     } else {
-      await dbService.createTask(profile.userId, {
+      const createdId = await dbService.createTask(profile.userId, {
         title: taskTitle,
         description: taskDesc,
         subjectId: taskSubjectId || null,
@@ -256,7 +286,15 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         dueDate: taskDueDate || null,
         estimatedMinutes: taskMinutes,
       });
+      if (createdId) savedId = createdId;
       notify('Devoir / tâche ajouté.');
+    }
+    if (savedId) {
+      updateExt((prev) => ({
+        ...prev,
+        taskRecurrence: { ...prev.taskRecurrence, [savedId]: taskRecurrence },
+        taskEnergy: { ...prev.taskEnergy, [savedId]: taskEnergy },
+      }));
     }
     setTaskModalOpen(false);
   };
@@ -295,6 +333,31 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const moveTaskStatus = async (task: StudyTask, nextStatus: TaskStatus) => {
     if (task.status === nextStatus) return;
     await dbService.updateTask(profile, task, { status: nextStatus });
+    const recurrence = ext.taskRecurrence[task.id] || 'NONE';
+    if (nextStatus === 'DONE' && recurrence !== 'NONE') {
+      const base = task.dueDate ? new Date(`${task.dueDate}T00:00:00`) : new Date();
+      const offsetDays = recurrence === 'DAILY' ? 1 : 7;
+      base.setDate(base.getDate() + offsetDays);
+      const nextDueDate = base.toISOString().slice(0, 10);
+      const nextId = await dbService.createTask(profile.userId, {
+        title: task.title,
+        description: task.description || '',
+        subjectId: task.subjectId,
+        type: task.type || 'HOMEWORK',
+        priority: task.priority,
+        status: 'TODO',
+        dueDate: nextDueDate,
+        estimatedMinutes: task.estimatedMinutes,
+      });
+      if (nextId) {
+        updateExt((prev) => ({
+          ...prev,
+          taskRecurrence: { ...prev.taskRecurrence, [nextId]: recurrence },
+          taskEnergy: { ...prev.taskEnergy, [nextId]: prev.taskEnergy[task.id] || 'DEEP' },
+        }));
+      }
+      notify(`Prochaine occurrence récurrente programmée pour le ${nextDueDate}.`);
+    }
   };
 
   const handlePostponeTomorrow = async (task: StudyTask) => {
@@ -364,6 +427,137 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     return map;
   }, [sessions]);
 
+  const orderedSubjects = useMemo(() => {
+    const orderIdx = new Map<string, number>();
+    ext.subjectOrder.forEach((id, i) => orderIdx.set(id, i));
+    const archivedSet = new Set(ext.archivedSubjectIds);
+    return [...subjects]
+      .filter((s) => (showArchivedSubjects ? archivedSet.has(s.id) : !archivedSet.has(s.id)))
+      .sort((a, b) => {
+        const ia = orderIdx.has(a.id) ? (orderIdx.get(a.id) as number) : 9999;
+        const ib = orderIdx.has(b.id) ? (orderIdx.get(b.id) as number) : 9999;
+        return ia - ib;
+      });
+  }, [subjects, ext.subjectOrder, ext.archivedSubjectIds, showArchivedSubjects]);
+
+  const archivedCount = useMemo(
+    () => subjects.filter((s) => ext.archivedSubjectIds.includes(s.id)).length,
+    [subjects, ext.archivedSubjectIds]
+  );
+
+  const moveSubjectOrder = (subjectId: string, delta: -1 | 1) => {
+    const currentIds = orderedSubjects.map((s) => s.id);
+    const idx = currentIds.indexOf(subjectId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= currentIds.length) return;
+    const nextIds = [...currentIds];
+    const [moved] = nextIds.splice(idx, 1);
+    nextIds.splice(target, 0, moved);
+    const hiddenIds = subjects.map((s) => s.id).filter((id) => !nextIds.includes(id));
+    updateExt((prev) => ({ ...prev, subjectOrder: [...nextIds, ...hiddenIds] }));
+  };
+
+  const toggleArchiveSubject = (subjectId: string) => {
+    updateExt((prev) => {
+      const archived = prev.archivedSubjectIds.includes(subjectId);
+      return {
+        ...prev,
+        archivedSubjectIds: archived
+          ? prev.archivedSubjectIds.filter((id) => id !== subjectId)
+          : [...prev.archivedSubjectIds, subjectId],
+      };
+    });
+    if (activeSubjectDetailId === subjectId) setActiveSubjectDetailId(null);
+  };
+
+  const addChapterToSubject = (subjectId: string) => {
+    if (!newChapterTitle.trim()) return;
+    updateExt((prev) => {
+      const existing = prev.subjectChapters[subjectId] || [];
+      return {
+        ...prev,
+        subjectChapters: {
+          ...prev.subjectChapters,
+          [subjectId]: [
+            ...existing,
+            {
+              id: `ch-${Date.now()}`,
+              title: newChapterTitle.trim(),
+              status: 'NOT_STARTED',
+              progressPct: 0,
+              recommendedMinutes: Math.max(15, newChapterMinutes),
+              actualMinutes: 0,
+            },
+          ],
+        },
+      };
+    });
+    setNewChapterTitle('');
+  };
+
+  const updateSubjectChapter = (
+    subjectId: string,
+    chapterId: string,
+    patch: Partial<{ status: ChapterStatus; progressPct: number; actualMinutes: number }>
+  ) => {
+    updateExt((prev) => ({
+      ...prev,
+      subjectChapters: {
+        ...prev.subjectChapters,
+        [subjectId]: (prev.subjectChapters[subjectId] || []).map((c) =>
+          c.id === chapterId ? { ...c, ...patch } : c
+        ),
+      },
+    }));
+  };
+
+  const deleteSubjectChapter = (subjectId: string, chapterId: string) => {
+    updateExt((prev) => ({
+      ...prev,
+      subjectChapters: {
+        ...prev.subjectChapters,
+        [subjectId]: (prev.subjectChapters[subjectId] || []).filter((c) => c.id !== chapterId),
+      },
+    }));
+  };
+
+  const addSubtask = (taskId: string) => {
+    if (!inlineSubtaskText.trim()) return;
+    updateExt((prev) => ({
+      ...prev,
+      taskSubtasks: {
+        ...prev.taskSubtasks,
+        [taskId]: [
+          ...(prev.taskSubtasks[taskId] || []),
+          { id: `st-${Date.now()}`, text: inlineSubtaskText.trim(), done: false },
+        ],
+      },
+    }));
+    setInlineSubtaskText('');
+  };
+
+  const toggleSubtask = (taskId: string, subtaskId: string) => {
+    updateExt((prev) => ({
+      ...prev,
+      taskSubtasks: {
+        ...prev.taskSubtasks,
+        [taskId]: (prev.taskSubtasks[taskId] || []).map((s) =>
+          s.id === subtaskId ? { ...s, done: !s.done } : s
+        ),
+      },
+    }));
+  };
+
+  const deleteSubtask = (taskId: string, subtaskId: string) => {
+    updateExt((prev) => ({
+      ...prev,
+      taskSubtasks: {
+        ...prev.taskSubtasks,
+        [taskId]: (prev.taskSubtasks[taskId] || []).filter((s) => s.id !== subtaskId),
+      },
+    }));
+  };
+
   const subjectMap = useMemo(() => {
     const m = new Map<string, Subject>();
     subjects.forEach((s) => m.set(s.id, s));
@@ -376,6 +570,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       if (selectedSubjectFilter && t.subjectId !== selectedSubjectFilter) return false;
       if (priorityFilter !== 'ALL' && t.priority !== priorityFilter) return false;
       if (typeFilter !== 'ALL' && (t.type || 'HOMEWORK') !== typeFilter) return false;
+      if (energyFilter !== 'ALL') {
+        const energy = ext.taskEnergy[t.id] || (t.estimatedMinutes <= 15 ? 'QUICK' : 'DEEP');
+        if (energy !== energyFilter) return false;
+      }
 
       if (deadlineFilter === 'ACTIVE' && t.status === 'DONE') return false;
       if (deadlineFilter === 'TODAY') {
@@ -395,9 +593,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       }
       return true;
     });
-  }, [tasks, selectedSubjectFilter, priorityFilter, typeFilter, deadlineFilter, searchQuery]);
+  }, [tasks, selectedSubjectFilter, priorityFilter, typeFilter, energyFilter, ext.taskEnergy, deadlineFilter, searchQuery]);
 
   const groupedByDeadline = useMemo(() => {
+    const priorityRank = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    const statusRank = { TODO: 0, IN_PROGRESS: 1, REVIEW: 2, DONE: 3 };
     const buckets = new Map<string, { label: string; order: number; items: StudyTask[] }>();
     filteredTasks.forEach((task) => {
       const b = getDeadlineBucket(task);
@@ -406,12 +606,22 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       buckets.set(b.key, entry);
     });
     const list = Array.from(buckets.entries()).map(([key, val]) => {
-      val.items.sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+      val.items.sort((a, b) => {
+        if (sortBy === 'priority') return priorityRank[a.priority] - priorityRank[b.priority];
+        if (sortBy === 'duration') return a.estimatedMinutes - b.estimatedMinutes;
+        if (sortBy === 'status') return statusRank[a.status] - statusRank[b.status];
+        if (sortBy === 'subject') {
+          const sa = a.subjectId ? subjectMap.get(a.subjectId)?.name || 'Z' : 'Z';
+          const sb = b.subjectId ? subjectMap.get(b.subjectId)?.name || 'Z' : 'Z';
+          return sa.localeCompare(sb, 'fr');
+        }
+        return (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
+      });
       return { key, ...val };
     });
     list.sort((a, b) => a.order - b.order);
     return list;
-  }, [filteredTasks]);
+  }, [filteredTasks, sortBy, subjectMap]);
 
   const visibleTemplates = useMemo(() => {
     return templates.filter(
@@ -467,35 +677,53 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-semibold text-[var(--text)]">
-              Matières & Objectifs hebdomadaires
+              {showArchivedSubjects ? 'Matières archivées' : 'Matières & Objectifs hebdomadaires'}
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Cliquez sur une matière pour filtrer vos devoirs et examens
+              Cliquez sur une matière pour filtrer vos devoirs et examens, ou ouvrez ses chapitres
             </p>
           </div>
-          {selectedSubjectFilter && (
-            <button
-              type="button"
-              onClick={() => onSubjectFilterChange('')}
-              className="text-xs text-[var(--accent)] hover:underline cursor-pointer"
-            >
-              Afficher toutes les matières
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {archivedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowArchivedSubjects((v) => !v)}
+                className="text-xs text-[var(--text-secondary)] hover:text-[var(--text)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Archive size={12} />
+                {showArchivedSubjects ? 'Voir matières actives' : `Archivées (${archivedCount})`}
+              </button>
+            )}
+            {selectedSubjectFilter && (
+              <button
+                type="button"
+                onClick={() => onSubjectFilterChange('')}
+                className="text-xs text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Afficher toutes les matières
+              </button>
+            )}
+          </div>
         </div>
 
-        {subjects.length === 0 ? (
+        {orderedSubjects.length === 0 ? (
           <div className="py-6 text-center border border-dashed border-[var(--border)] rounded-md space-y-2">
             <p className="text-xs text-[var(--text-muted)]">
-              Aucune matière enregistrée. Créez une matière ou clonez un modèle de révision prêt à l’emploi.
+              {showArchivedSubjects
+                ? 'Aucune matière archivée.'
+                : 'Aucune matière enregistrée. Créez une matière ou clonez un modèle de révision prêt à l’emploi.'}
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {subjects.map((sub) => {
+            {orderedSubjects.map((sub, idx) => {
               const loggedHours = weeklyHoursBySubject.get(sub.id) || 0;
               const pct = Math.min(100, Math.round((loggedHours / Math.max(0.5, sub.weeklyGoalHours)) * 100));
               const isSelected = selectedSubjectFilter === sub.id;
+              const chapters = ext.subjectChapters[sub.id] || [];
+              const masteredCount = chapters.filter((c) => c.status === 'MASTERED').length;
+              const isArchived = ext.archivedSubjectIds.includes(sub.id);
+              const detailOpen = activeSubjectDetailId === sub.id;
               return (
                 <div
                   key={sub.id}
@@ -513,10 +741,25 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                         {sub.name}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                      <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)] mr-1">
-                        Coeff. {sub.coefficient ?? 1}
-                      </span>
+                    <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveSubjectOrder(sub.id, -1)}
+                        title="Monter"
+                        className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] disabled:opacity-25 cursor-pointer"
+                      >
+                        <ArrowUp size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === orderedSubjects.length - 1}
+                        onClick={() => moveSubjectOrder(sub.id, 1)}
+                        title="Descendre"
+                        className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] disabled:opacity-25 cursor-pointer"
+                      >
+                        <ArrowDown size={12} />
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleDuplicateSubject(sub)}
@@ -524,7 +767,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                         aria-label="Dupliquer la matière"
                         className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                       >
-                        <Copy size={13} />
+                        <Copy size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleArchiveSubject(sub.id)}
+                        title={isArchived ? 'Restaurer la matière' : 'Archiver la matière'}
+                        aria-label={isArchived ? 'Restaurer' : 'Archiver'}
+                        className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        {isArchived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
                       </button>
                       <button
                         type="button"
@@ -532,7 +784,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                         aria-label="Modifier la matière"
                         className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                       >
-                        <Edit3 size={13} />
+                        <Edit3 size={12} />
                       </button>
                       <button
                         type="button"
@@ -540,7 +792,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                         aria-label="Supprimer la matière"
                         className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={12} />
                       </button>
                     </div>
                   </div>
@@ -555,9 +807,159 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       <div className="h-full transition-all" style={{ width: `${pct}%`, backgroundColor: sub.color }} />
                     </div>
                   </div>
+                  <div className="flex items-center justify-between pt-1 text-[11px]" onClick={(e) => e.stopPropagation()}>
+                    <span className="text-[var(--text-muted)] tabular-nums">
+                      Coeff. {sub.coefficient ?? 1} · {chapters.length} chap. ({masteredCount} maîtrisé{masteredCount > 1 ? 's' : ''})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubjectDetailId(detailOpen ? null : sub.id)}
+                      className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                    >
+                      <Layers size={11} /> {detailOpen ? 'Fermer' : 'Chapitres & Notes'}
+                    </button>
+                  </div>
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* Subject Program, Chapters & General Notes Drawer */}
+        {activeSubjectDetailId && subjectMap.get(activeSubjectDetailId) && (
+          <div className="pt-4 border-t border-[var(--border)] grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {(() => {
+              const activeSub = subjectMap.get(activeSubjectDetailId)!;
+              const chapters = ext.subjectChapters[activeSub.id] || [];
+              const subNote = ext.subjectNotes[activeSub.id] || '';
+              return (
+                <>
+                  <div className="lg:col-span-7 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-semibold text-[var(--text)]">
+                        Programme & Chapitres — {activeSub.name}
+                      </h3>
+                      <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                        {chapters.length} chapitre{chapters.length > 1 ? 's' : ''}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        value={newChapterTitle}
+                        onChange={(e) => setNewChapterTitle(e.target.value)}
+                        placeholder="Ex. Chapitre 3 — Intégrales généralisées"
+                        className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                      />
+                      <input
+                        type="number"
+                        min={15}
+                        max={600}
+                        step={15}
+                        value={newChapterMinutes}
+                        onChange={(e) => setNewChapterMinutes(Number(e.target.value) || 60)}
+                        title="Temps recommandé (min)"
+                        className="w-20 px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--bg)] font-mono text-xs text-[var(--text)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => addChapterToSubject(activeSub.id)}
+                        className="px-3 py-1.5 rounded text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
+                      >
+                        + Chapitre
+                      </button>
+                    </div>
+                    {chapters.length === 0 ? (
+                      <p className="text-xs text-[var(--text-muted)]">
+                        Ajoutez vos chapitres pour suivre leur statut et le temps recommandé vs temps réel.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded-md bg-[var(--bg)]">
+                        {chapters.map((ch) => (
+                          <div key={ch.id} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0 flex-1">
+                              <p className="font-medium text-[var(--text)]">{ch.title}</p>
+                              <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                Recommandé {ch.recommendedMinutes}m · Réel {ch.actualMinutes}m
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                value={ch.status}
+                                onChange={(e) => {
+                                  const st = e.target.value as ChapterStatus;
+                                  updateSubjectChapter(activeSub.id, ch.id, {
+                                    status: st,
+                                    progressPct: st === 'MASTERED' ? 100 : st === 'NOT_STARTED' ? 0 : ch.progressPct || 50,
+                                  });
+                                }}
+                                className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-[11px] text-[var(--text)]"
+                              >
+                                <option value="NOT_STARTED">Non commencé</option>
+                                <option value="IN_PROGRESS">En cours</option>
+                                <option value="TO_REVIEW">À réviser</option>
+                                <option value="MASTERED">Maîtrisé</option>
+                              </select>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={10}
+                                value={ch.progressPct}
+                                onChange={(e) =>
+                                  updateSubjectChapter(activeSub.id, ch.id, {
+                                    progressPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                  })
+                                }
+                                title="Avancement %"
+                                className="w-14 px-1.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] font-mono text-[11px] text-right"
+                              />
+                              <span className="text-[11px] text-[var(--text-muted)]">%</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSubjectChapter(activeSub.id, ch.id, {
+                                    actualMinutes: ch.actualMinutes + 30,
+                                  })
+                                }
+                                className="px-1.5 py-1 rounded border border-[var(--border)] text-[10px] hover:bg-[var(--surface-muted)] cursor-pointer"
+                              >
+                                +30m
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteSubjectChapter(activeSub.id, ch.id)}
+                                className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="lg:col-span-5 space-y-2">
+                    <h3 className="text-xs font-semibold text-[var(--text)]">
+                      Notes générales & Programme ({activeSub.name})
+                    </h3>
+                    <textarea
+                      rows={5}
+                      value={subNote}
+                      onChange={(e) =>
+                        updateExt((prev) => ({
+                          ...prev,
+                          subjectNotes: { ...prev.subjectNotes, [activeSub.id]: e.target.value },
+                        }))
+                      }
+                      placeholder="Barème officiel, syllabus, coordonnées du professeur, bibliographie..."
+                      className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)] resize-y"
+                    />
+                  </div>
+                </>
+              );
+            })()}
           </div>
         )}
       </section>
@@ -615,13 +1017,22 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     </h4>
                     <p className="text-xs text-[var(--text-muted)] leading-relaxed">{tpl.description}</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCloneTemplate(tpl)}
-                    className="w-full py-2 px-3 rounded-md text-xs font-semibold border border-[var(--border)] hover:bg-[var(--surface-muted)] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Copy size={13} /> Cloner ce modèle
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTemplate(tpl)}
+                      className="py-2 px-3 rounded-md text-xs font-medium border border-[var(--border)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Eye size={13} /> Aperçu
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCloneTemplate(tpl)}
+                      className="flex-1 py-2 px-3 rounded-md text-xs font-semibold border border-[var(--border)] hover:bg-[var(--surface-muted)] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Copy size={13} /> Cloner
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -678,9 +1089,40 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             <option value="MEDIUM">Priorité moyenne</option>
             <option value="LOW">Priorité basse</option>
           </select>
+
+          <select
+            value={energyFilter}
+            onChange={(e) => setEnergyFilter(e.target.value as 'ALL' | TaskEnergyLevel)}
+            className="px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+          >
+            <option value="ALL">Toute durée / énergie</option>
+            <option value="QUICK">Rapide (≤ 15m)</option>
+            <option value="DEEP">Travail profond</option>
+          </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as any)}
+            className="px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+          >
+            <option value="dueDate">Trier : Échéance</option>
+            <option value="priority">Trier : Priorité</option>
+            <option value="subject">Trier : Matière</option>
+            <option value="duration">Trier : Durée</option>
+            <option value="status">Trier : Statut</option>
+          </select>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {completedTasks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowCompletedHistory((v) => !v)}
+              className="px-3 py-2 rounded-md text-xs font-medium border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <History size={13} /> Historique ({completedTasks.length})
+            </button>
+          )}
           {completedTasks.length > 0 && (
             confirmClearDone ? (
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs">
@@ -799,6 +1241,34 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         </form>
       </div>
 
+      {/* Completed Tasks XP History Drawer */}
+      {showCompletedHistory && completedTasks.length > 0 && (
+        <section className="p-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-[var(--text)]">
+              Devoirs terminés & XP gagnés ({completedTasks.length} · +{completedTasks.length * 20} XP)
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowCompletedHistory(false)}
+              className="text-xs text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+            >
+              Fermer
+            </button>
+          </div>
+          <div className="divide-y divide-[var(--border)] max-h-60 overflow-y-auto">
+            {completedTasks.slice(0, 20).map((t) => (
+              <div key={t.id} className="py-2 flex items-center justify-between text-xs">
+                <span className="text-[var(--text)] truncate pr-3">{t.title}</span>
+                <span className="font-mono tabular-nums text-[11px] text-emerald-700 dark:text-emerald-400 shrink-0">
+                  +20 XP {t.completedAt ? `· ${new Date(t.completedAt).toLocaleDateString('fr-FR')}` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Deadline-Grouped List View or Kanban */}
       {viewMode === 'list' ? (
         filteredTasks.length === 0 ? (
@@ -832,104 +1302,182 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     const sub = task.subjectId ? subjectMap.get(task.subjectId) : null;
                     const isDone = task.status === 'DONE';
                     const countdown = formatTaskCountdown(task.dueDate, isDone);
+                    const subtasks = ext.taskSubtasks[task.id] || [];
+                    const subtasksDone = subtasks.filter((s) => s.done).length;
+                    const recurrence = ext.taskRecurrence[task.id] || 'NONE';
+                    const isSubOpen = expandedSubtasksTaskId === task.id;
                     return (
-                      <div
-                        key={task.id}
-                        className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[var(--surface-muted)] text-xs"
-                      >
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={() => moveTaskStatus(task, isDone ? 'TODO' : 'DONE')}
-                            title={isDone ? 'Rouvrir' : 'Marquer comme terminé'}
-                            className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-                              isDone
-                                ? 'border-emerald-600 bg-emerald-600 text-white'
-                                : 'border-[var(--border)] text-transparent hover:text-[var(--accent)] hover:border-[var(--accent)]'
-                            }`}
-                          >
-                            <CheckCircle2 size={13} />
-                          </button>
-                          <div className="min-w-0">
-                            <p
-                              className={`font-medium truncate ${
+                      <div key={task.id} className="hover:bg-[var(--surface-muted)]">
+                        <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => moveTaskStatus(task, isDone ? 'TODO' : 'DONE')}
+                              title={isDone ? 'Rouvrir' : 'Marquer comme terminé'}
+                              className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                                 isDone
-                                  ? 'line-through text-[var(--text-muted)]'
-                                  : 'text-[var(--text)]'
+                                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                                  : 'border-[var(--border)] text-transparent hover:text-[var(--accent)] hover:border-[var(--accent)]'
                               }`}
                             >
-                              {task.title}
-                            </p>
-                            <p className="text-[11px] text-[var(--text-muted)]">
-                              {TYPE_LABELS[task.type || 'HOMEWORK']} · {sub ? sub.name : 'Général'} · Priorité{' '}
-                              {task.priority === 'HIGH' ? 'Haute' : task.priority === 'MEDIUM' ? 'Moyenne' : 'Basse'} ·{' '}
-                              <span className="font-mono tabular-nums">{task.estimatedMinutes} min</span>
-                            </p>
+                              <CheckCircle2 size={13} />
+                            </button>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p
+                                  className={`font-medium truncate ${
+                                    isDone
+                                      ? 'line-through text-[var(--text-muted)]'
+                                      : 'text-[var(--text)]'
+                                  }`}
+                                >
+                                  {task.title}
+                                </p>
+                                {recurrence !== 'NONE' && (
+                                  <span
+                                    title={recurrence === 'DAILY' ? 'Récurrence quotidienne' : 'Récurrence hebdomadaire'}
+                                    className="inline-flex items-center gap-0.5 text-[10px] text-[var(--accent-ink)] shrink-0"
+                                  >
+                                    <Repeat size={10} />
+                                    {recurrence === 'DAILY' ? 'Quot.' : 'Hebdo'}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-[var(--text-muted)]">
+                                {TYPE_LABELS[task.type || 'HOMEWORK']} · {sub ? sub.name : 'Général'} · Priorité{' '}
+                                {task.priority === 'HIGH' ? 'Haute' : task.priority === 'MEDIUM' ? 'Moyenne' : 'Basse'} ·{' '}
+                                <span className="font-mono tabular-nums">{task.estimatedMinutes} min</span>
+                                {subtasks.length > 0 && (
+                                  <span className="ml-1.5 font-mono tabular-nums">
+                                    · {subtasksDone}/{subtasks.length} sous-tâches
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {countdown && (
+                              <span
+                                className={`font-mono tabular-nums text-[11px] px-2 py-0.5 rounded border ${
+                                  countdown.tone === 'overdue'
+                                    ? 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 font-semibold'
+                                    : countdown.tone === 'urgent'
+                                    ? 'border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 font-semibold'
+                                    : 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-muted)]'
+                                }`}
+                                title={task.dueDate || undefined}
+                              >
+                                {countdown.text}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedSubtasksTaskId(isSubOpen ? null : task.id);
+                                setInlineSubtaskText('');
+                              }}
+                              className="px-2 py-1 rounded border border-[var(--border)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap"
+                            >
+                              Sous-tâches ({subtasks.length})
+                            </button>
+                            <select
+                              value={task.status}
+                              onChange={(e) => moveTaskStatus(task, e.target.value as TaskStatus)}
+                              className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--surface-muted)] text-xs text-[var(--text)]"
+                            >
+                              {COLUMNS.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.label}
+                                </option>
+                              ))}
+                            </select>
+                            {!isDone && (
+                              <button
+                                type="button"
+                                onClick={() => handlePostponeTomorrow(task)}
+                                title="Reporter l’échéance à demain"
+                                className="px-2 py-1 rounded border border-[var(--border)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-muted)] cursor-pointer whitespace-nowrap"
+                              >
+                                Demain
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDuplicateTask(task)}
+                              title="Dupliquer la tâche"
+                              aria-label="Dupliquer la tâche"
+                              className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                            >
+                              <Copy size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openNewTaskModal(task)}
+                              aria-label="Modifier"
+                              className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                            >
+                              <Edit3 size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => dbService.deleteTask(profile.userId, task)}
+                              aria-label="Supprimer"
+                              className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 size={14} />
+                            </button>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          {countdown && (
-                            <span
-                              className={`font-mono tabular-nums text-[11px] px-2 py-0.5 rounded border ${
-                                countdown.tone === 'overdue'
-                                  ? 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 font-semibold'
-                                  : countdown.tone === 'urgent'
-                                  ? 'border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 font-semibold'
-                                  : 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-muted)]'
-                              }`}
-                              title={task.dueDate || undefined}
-                            >
-                              {countdown.text}
-                            </span>
-                          )}
-                          <select
-                            value={task.status}
-                            onChange={(e) => moveTaskStatus(task, e.target.value as TaskStatus)}
-                            className="px-2 py-1 rounded border border-[var(--border)] bg-[var(--surface-muted)] text-xs text-[var(--text)]"
-                          >
-                            {COLUMNS.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.label}
-                              </option>
+                        {isSubOpen && (
+                          <div className="px-5 pb-3 pt-1 pl-12 space-y-2 border-t border-[var(--border)] bg-[var(--bg)]">
+                            {subtasks.map((st) => (
+                              <div key={st.id} className="flex items-center justify-between gap-2 text-xs">
+                                <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={st.done}
+                                    onChange={() => toggleSubtask(task.id, st.id)}
+                                    className="accent-[var(--accent)]"
+                                  />
+                                  <span className={st.done ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)]'}>
+                                    {st.text}
+                                  </span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => deleteSubtask(task.id, st.id)}
+                                  className="text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              </div>
                             ))}
-                          </select>
-                          {!isDone && (
-                            <button
-                              type="button"
-                              onClick={() => handlePostponeTomorrow(task)}
-                              title="Reporter l’échéance à demain"
-                              className="px-2 py-1 rounded border border-[var(--border)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-muted)] cursor-pointer whitespace-nowrap"
-                            >
-                              Demain
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleDuplicateTask(task)}
-                            title="Dupliquer la tâche"
-                            aria-label="Dupliquer la tâche"
-                            className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-                          >
-                            <Copy size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openNewTaskModal(task)}
-                            aria-label="Modifier"
-                            className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-                          >
-                            <Edit3 size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => dbService.deleteTask(profile.userId, task)}
-                            aria-label="Supprimer"
-                            className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
+                            <div className="flex items-center gap-2 pt-1">
+                              <input
+                                type="text"
+                                value={inlineSubtaskText}
+                                onChange={(e) => setInlineSubtaskText(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    addSubtask(task.id);
+                                  }
+                                }}
+                                placeholder="Nouvelle étape / sous-tâche..."
+                                className="flex-1 px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => addSubtask(task.id)}
+                                className="px-2.5 py-1 rounded text-xs font-medium bg-[var(--accent)] text-white cursor-pointer"
+                              >
+                                Ajouter
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1259,6 +1807,31 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] font-mono tabular-nums text-xs text-[var(--text)]"
                   />
                 </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">Récurrence</label>
+                  <select
+                    value={taskRecurrence}
+                    onChange={(e) => setTaskRecurrence(e.target.value as TaskRecurrence)}
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                  >
+                    <option value="NONE">Ponctuelle</option>
+                    <option value="DAILY">Quotidienne</option>
+                    <option value="WEEKLY">Hebdomadaire</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">Niveau d’énergie</label>
+                  <select
+                    value={taskEnergy}
+                    onChange={(e) => setTaskEnergy(e.target.value as TaskEnergyLevel)}
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                  >
+                    <option value="QUICK">Rapide (≤ 15 min / léger)</option>
+                    <option value="DEEP">Travail profond</option>
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -1368,6 +1941,70 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Template Preview Modal */}
+      {previewTemplate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" role="dialog" aria-modal="true">
+          <div className="w-full max-w-lg bg-[var(--surface)] border border-[var(--border)] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[var(--text)]">{previewTemplate.title}</h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {previewTemplate.category} · Matière : {previewTemplate.subjectPreset.name} ({previewTemplate.subjectPreset.weeklyGoalHours}h/sem.)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewTemplate(null)}
+                className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-[var(--text-secondary)]">{previewTemplate.description}</p>
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                <p className="text-xs font-semibold text-[var(--text)]">
+                  Étapes incluses ({previewTemplate.tasksPreset.length})
+                </p>
+                {previewTemplate.tasksPreset.map((step, i) => (
+                  <div
+                    key={i}
+                    className="p-2.5 rounded border border-[var(--border)] bg-[var(--bg)] flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="text-[var(--text)]">
+                      {i + 1}. {step.title}
+                    </span>
+                    <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)] shrink-0">
+                      {step.estimatedMinutes}m
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+                <button
+                  type="button"
+                  onClick={() => setPreviewTemplate(null)}
+                  className="px-3.5 py-2 rounded-md text-xs text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  Fermer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tpl = previewTemplate;
+                    setPreviewTemplate(null);
+                    handleCloneTemplate(tpl);
+                  }}
+                  className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy size={13} /> Cloner ce modèle
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

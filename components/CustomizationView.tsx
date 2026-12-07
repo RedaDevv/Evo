@@ -12,10 +12,12 @@ import {
   Trash2,
   CheckCircle2,
   AlertCircle,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   CardRadius,
   DashboardWidgetId,
+  ExtendedUiPrefs,
   Profile,
   ProfileCustomization,
   UiDensity,
@@ -28,6 +30,7 @@ import {
   isPremiumActive,
   mergeCustomization,
 } from '../services/planFeatures';
+import { DEFAULT_UI_PREFS, useWorkspaceExtensions } from '../services/workspaceExtensions';
 import { PremiumBadge, PremiumGateCard } from './PremiumGate';
 
 interface CustomizationViewProps {
@@ -46,6 +49,7 @@ export const CustomizationView: React.FC<CustomizationViewProps> = ({
   onActivateCode,
 }) => {
   const hasPremium = isPremiumActive(profile);
+  const { ext, updateExt } = useWorkspaceExtensions(profile.userId);
   const [draft, setDraft] = useState<ProfileCustomization>(() =>
     mergeCustomization(profile.customization)
   );
@@ -55,6 +59,16 @@ export const CustomizationView: React.FC<CustomizationViewProps> = ({
   const [newWindowEnd, setNewWindowEnd] = useState(19);
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const updateUiPref = <K extends keyof ExtendedUiPrefs>(key: K, value: ExtendedUiPrefs[K]) => {
+    updateExt((prev) => ({
+      ...prev,
+      uiPrefs: {
+        ...prev.uiPrefs,
+        [key]: value,
+      },
+    }));
+  };
 
   const handleSave = async () => {
     setIsSaving(true);
@@ -71,6 +85,10 @@ export const CustomizationView: React.FC<CustomizationViewProps> = ({
 
   const handleReset = () => {
     setDraft(DEFAULT_CUSTOMIZATION);
+    updateExt((prev) => ({
+      ...prev,
+      uiPrefs: { ...DEFAULT_UI_PREFS },
+    }));
     setFeedback({ type: 'ok', text: 'Réglages par défaut chargés (pensez à enregistrer).' });
   };
 
@@ -640,6 +658,194 @@ export const CustomizationView: React.FC<CustomizationViewProps> = ({
             >
               <Plus size={13} /> Ajouter plage
             </button>
+          </div>
+        </div>
+      </section>
+
+      {/* #5 Ergonomie, Taille du texte & Rythme */}
+      <section className="p-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal size={16} className="text-[var(--accent)]" />
+            <h3 className="font-display text-sm font-semibold text-[var(--text)]">
+              5. Ergonomie, Taille du texte &amp; Rythme (appliqué en direct)
+            </h3>
+          </div>
+          <span className="text-[11px] text-[var(--text-muted)]">
+            Sauvegarde locale instantanée
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-[var(--text)] mb-2">
+              Taille du texte
+            </label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {([
+                { id: 'sm', label: 'Compacte' },
+                { id: 'md', label: 'Standard' },
+                { id: 'lg', label: 'Confort' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => updateUiPref('textScale', opt.id)}
+                  className={`py-2 px-2 rounded-md border text-xs font-medium cursor-pointer ${
+                    ext.uiPrefs.textScale === opt.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                      : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text)] mb-2">
+              Premier jour de la semaine
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              {([
+                { id: 'monday', label: 'Lundi' },
+                { id: 'sunday', label: 'Dimanche' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => updateUiPref('weekStartsOn', opt.id)}
+                  className={`py-2 px-3 rounded-md border text-xs font-medium cursor-pointer ${
+                    ext.uiPrefs.weekStartsOn === opt.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                      : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text)] mb-2">
+              Format horaire
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              {([
+                { id: '24h', label: '24h (14:30)' },
+                { id: '12h', label: '12h (2:30 PM)' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => updateUiPref('timeFormat', opt.id)}
+                  className={`py-2 px-3 rounded-md border text-xs font-medium cursor-pointer ${
+                    ext.uiPrefs.timeFormat === opt.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                      : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-[var(--border)]">
+          <label className="flex items-start gap-2.5 text-xs text-[var(--text)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ext.uiPrefs.essentialMode}
+              onChange={(e) => updateUiPref('essentialMode', e.target.checked)}
+              className="mt-0.5 accent-[var(--accent)]"
+            />
+            <span>
+              <span className="font-medium block">Mode essentiel</span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                Allège le tableau de bord en masquant les widgets secondaires
+              </span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 text-xs text-[var(--text)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ext.uiPrefs.hideEmptySections}
+              onChange={(e) => updateUiPref('hideEmptySections', e.target.checked)}
+              className="mt-0.5 accent-[var(--accent)]"
+            />
+            <span>
+              <span className="font-medium block">Masquer les sections vides</span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                Cache automatiquement les blocs sans données actives
+              </span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 text-xs text-[var(--text)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ext.uiPrefs.focusSoundChime}
+              onChange={(e) => updateUiPref('focusSoundChime', e.target.checked)}
+              className="mt-0.5 accent-[var(--accent)]"
+            />
+            <span>
+              <span className="font-medium block">Cloche de fin de cycle</span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                Sonnerie douce à la fin d’une session Focus
+              </span>
+            </span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-[var(--border)]">
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+              Pause longue après 4 cycles (min)
+            </label>
+            <input
+              type="number"
+              min={10}
+              max={45}
+              value={ext.uiPrefs.longBreakMinutes}
+              onChange={(e) =>
+                updateUiPref('longBreakMinutes', Math.max(10, Math.min(45, Number(e.target.value) || 15)))
+              }
+              className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] font-mono tabular-nums text-xs text-[var(--text)]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+              Rappel hydratation / repos (min)
+            </label>
+            <input
+              type="number"
+              min={20}
+              max={120}
+              value={ext.uiPrefs.hydrationBreakMinutes}
+              onChange={(e) =>
+                updateUiPref('hydrationBreakMinutes', Math.max(20, Math.min(120, Number(e.target.value) || 50)))
+              }
+              className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] font-mono tabular-nums text-xs text-[var(--text)]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+              Heure de coupure du soir (h)
+            </label>
+            <input
+              type="number"
+              min={18}
+              max={23}
+              value={ext.uiPrefs.eveningCutoffHour}
+              onChange={(e) =>
+                updateUiPref('eveningCutoffHour', Math.max(18, Math.min(23, Number(e.target.value) || 22)))
+              }
+              className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] font-mono tabular-nums text-xs text-[var(--text)]"
+            />
           </div>
         </div>
       </section>

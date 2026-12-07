@@ -7,8 +7,9 @@ export type WorkspaceView =
   | 'dashboard'
   | 'grades'
   | 'projects'
-  | 'flashcards'
   | 'planning'
+  | 'flashcards'
+  | 'tools'
   | 'stats'
   | 'leaderboard'
   | 'history'
@@ -333,7 +334,7 @@ export interface GeneratedScheduleResult {
   blocks: ScheduleBlock[];
 }
 
-export type AmbientSoundKind = 'none' | 'rain' | 'whitenoise' | 'cafe' | 'neutral_40hz';
+export type AmbientSoundKind = 'none' | 'rain' | 'whitenoise' | 'cafe' | 'wind' | 'neutral_40hz';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -353,5 +354,128 @@ export interface LocalAudioTrack {
   addedAt: number;
   mimeType: string;
   sizeBytes: number;
+}
+
+export type ChapterStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'TO_REVIEW' | 'MASTERED';
+
+export interface SubjectChapter {
+  id: string;
+  title: string;
+  status: ChapterStatus;
+  progressPct: number;
+  recommendedMinutes: number;
+  actualMinutes: number;
+}
+
+export interface TaskSubtask {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export type TaskRecurrence = 'NONE' | 'DAILY' | 'WEEKLY';
+export type TaskEnergyLevel = 'QUICK' | 'DEEP';
+
+export interface FormulaItem {
+  id: string;
+  subjectName: string;
+  chapter: string;
+  title: string;
+  expression: string;
+  proofOrNote: string;
+  knownByHeart: boolean;
+  createdAt: number;
+}
+
+export interface VocabEntry {
+  id: string;
+  language: string;
+  theme: string;
+  word: string;
+  translation: string;
+  example: string;
+  difficult: boolean;
+  createdAt: number;
+}
+
+export interface ReadingEntry {
+  id: string;
+  title: string;
+  author: string;
+  totalPages: number;
+  currentPage: number;
+  quotes: string;
+  summary: string;
+  finished: boolean;
+  updatedAt: number;
+}
+
+export interface ExamPrepItem {
+  id: string;
+  title: string;
+  subjectName: string;
+  examDate: string; // YYYY-MM-DD
+  targetScore: number;
+  mockScore: number | null;
+  chapters: Array<{ id: string; text: string; done: boolean }>;
+  bagChecklist: Array<{ id: string; text: string; done: boolean }>;
+  postExamReview: string;
+  archived: boolean;
+}
+
+export interface RoutineItem {
+  id: string;
+  period: 'MORNING' | 'AFTERNOON' | 'EVENING';
+  label: string;
+  done: boolean;
+}
+
+export interface ExtendedUiPrefs {
+  textScale: 'sm' | 'md' | 'lg';
+  essentialMode: boolean;
+  weekStartsOn: 'monday' | 'sunday';
+  timeFormat: '24h' | '12h';
+  hideEmptySections: boolean;
+  focusSoundChime: boolean;
+  longBreakMinutes: number;
+  hydrationBreakMinutes: number;
+  eveningCutoffHour: number;
+  anonymousLeaderboard: boolean;
+}
+
+export interface WorkspaceExtensionsData {
+  version: number;
+  archivedSubjectIds: string[];
+  subjectOrder: string[];
+  subjectChapters: Record<string, SubjectChapter[]>;
+  subjectNotes: Record<string, string>;
+  exemptGradeIds: string[];
+  gradeTags: Record<string, 'ORAL' | 'MOCK_EXAM' | ''>;
+  periodTargets: Record<string, number>;
+  taskSubtasks: Record<string, TaskSubtask[]>;
+  taskRecurrence: Record<string, TaskRecurrence>;
+  taskEnergy: Record<string, TaskEnergyLevel>;
+  taskChapterMap: Record<string, string>;
+  pinnedNoteIds: string[];
+  reviewedTodayNotes: Record<string, string>;
+  scratchpadText: string;
+  sessionJournalNotes: Record<string, string>;
+  formulas: FormulaItem[];
+  commonErrorsChecklist: Array<{ id: string; subject: string; text: string; fixed: boolean }>;
+  vocabItems: VocabEntry[];
+  readingItems: ReadingEntry[];
+  examPreps: ExamPrepItem[];
+  dailyRoutine: RoutineItem[];
+  dayCheckIn: {
+    date: string;
+    energy: 'LOW' | 'MEDIUM' | 'HIGH';
+    victories: string;
+    leaveAside: string;
+  };
+  exerciseStats: {
+    count: number;
+    totalSeconds: number;
+  };
+  uiPrefs: ExtendedUiPrefs;
 }
 

@@ -185,6 +185,18 @@
   border-radius: 0.75rem;
 }
 
+html[data-text-scale="sm"] {
+  font-size: 14px;
+}
+
+html[data-text-scale="md"] {
+  font-size: 16px;
+}
+
+html[data-text-scale="lg"] {
+  font-size: 17.5px;
+}
+
 body {
   font-family: var(--font-sans);
   background-color: var(--bg-canvas);
