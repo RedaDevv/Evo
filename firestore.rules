@@ -66,15 +66,24 @@ service cloud.firestore {
     // 3. Entity Validators
     function isValidProfile(data) {
       return data.keys().hasAll(['userId', 'fullName', 'email', 'role', 'plan', 'xp', 'streak', 'themePreference', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['userId', 'fullName', 'email', 'role', 'plan', 'demoCodeUsed', 'demoRequestId', 'demoExpiresAt', 'xp', 'streak', 'lastStudyDate', 'themePreference', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'fullName', 'email', 'schoolLevel', 'role', 'plan',
+          'subscriptionCycle', 'demoCodeUsed', 'demoRequestId', 'demoExpiresAt',
+          'customization', 'aiQuotaUsed',
+          'xp', 'streak', 'lastStudyDate', 'themePreference', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.userId) &&
         isValidString(data.fullName, 1, 120) &&
         isValidString(data.email, 3, 200) &&
+        isOptionalString(data, 'schoolLevel', 120) &&
         data.role in ['STUDENT', 'MODERATOR', 'ADMIN'] &&
         data.plan in ['FREE', 'PREMIUM_DEMO', 'PREMIUM'] &&
+        (!('subscriptionCycle' in data) || data.subscriptionCycle == null || data.subscriptionCycle in ['MONTHLY', 'ANNUAL']) &&
         isOptionalString(data, 'demoCodeUsed', 40) &&
         isOptionalString(data, 'demoRequestId', 128) &&
         isOptionalNumber(data, 'demoExpiresAt') &&
+        (!('customization' in data) || data.customization == null || (data.customization is map && data.customization.size() <= 16)) &&
+        (!('aiQuotaUsed' in data) || data.aiQuotaUsed == null || (data.aiQuotaUsed is number && data.aiQuotaUsed >= 0 && data.aiQuotaUsed <= 100000)) &&
         data.xp is number && data.xp >= 0 && data.xp <= 10000000 &&
         data.streak is number && data.streak >= 0 && data.streak <= 10000 &&
         isOptionalString(data, 'lastStudyDate', 20) &&
@@ -96,6 +105,34 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/demoRequests/$(incoming().demoRequestId)).data.usedByUid == request.auth.uid;
     }
 
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'userId', 'userEmail', 'fullName', 'planType', 'billingCycle',
+          'amountMad', 'paymentMethod', 'orderReference', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'userEmail', 'fullName', 'planType', 'billingCycle',
+          'amountMad', 'paymentMethod', 'orderReference', 'proofReference',
+          'status', 'receiptNumber', 'rejectionReason', 'createdAt', 'validatedAt', 'validatedBy'
+        ]) &&
+        isValidId(data.userId) &&
+        isValidString(data.userEmail, 5, 200) &&
+        isValidString(data.fullName, 1, 120) &&
+        data.planType == 'PREMIUM' &&
+        data.billingCycle in ['MONTHLY', 'ANNUAL'] &&
+        data.amountMad is number &&
+        ((data.billingCycle == 'MONTHLY' && data.amountMad == 49) || (data.billingCycle == 'ANNUAL' && data.amountMad == 390)) &&
+        data.paymentMethod in ['CARD_CMI', 'BANK_TRANSFER_RIB', 'CASH_SLIP'] &&
+        isValidString(data.orderReference, 6, 64) &&
+        isOptionalString(data, 'proofReference', 300) &&
+        data.status in ['PENDING_VERIFICATION', 'PAID', 'REJECTED'] &&
+        isOptionalString(data, 'receiptNumber', 64) &&
+        isOptionalString(data, 'rejectionReason', 300) &&
+        isOptionalNumber(data, 'validatedAt') &&
+        isOptionalString(data, 'validatedBy', 128) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidLeaderboardEntry(data) {
       return data.keys().hasAll(['userId', 'displayName', 'xp', 'weeklyXp', 'monthlyXp', 'streak', 'updatedAt']) &&
         data.keys().hasOnly(['userId', 'displayName', 'xp', 'weeklyXp', 'monthlyXp', 'streak', 'updatedAt']) &&
@@ -110,7 +147,7 @@ service cloud.firestore {
 
     function isValidDemoRequest(data) {
       return data.keys().hasAll(['fullName', 'email', 'schoolOrLevel', 'objective', 'status', 'activationCode', 'codeExpiresAt', 'rejectionReason', 'emailSentAt', 'usedAt', 'usedByUid', 'reviewedBy', 'reviewedAt', 'createdAt']) &&
-        data.keys().hasOnly(['fullName', 'email', 'schoolOrLevel', 'objective', 'status', 'activationCode', 'codeExpiresAt', 'rejectionReason', 'emailSentAt', 'usedAt', 'usedByUid', 'reviewedBy', 'reviewedAt', 'createdAt']) &&
+        data.keys().hasOnly(['fullName', 'email', 'schoolOrLevel', 'objective', 'status', 'activationCode', 'codeExpiresAt', 'demoDurationDays', 'rejectionReason', 'adminNotifiedAt', 'emailSentAt', 'usedAt', 'usedByUid', 'reviewedBy', 'reviewedAt', 'createdAt']) &&
         isValidString(data.fullName, 2, 120) &&
         isValidString(data.email, 5, 200) &&
         data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
@@ -119,7 +156,9 @@ service cloud.firestore {
         data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
         isOptionalString(data, 'activationCode', 40) &&
         isOptionalNumber(data, 'codeExpiresAt') &&
+        (!('demoDurationDays' in data) || data.demoDurationDays == null || (data.demoDurationDays is number && data.demoDurationDays >= 1 && data.demoDurationDays <= 90)) &&
         isOptionalString(data, 'rejectionReason', 300) &&
+        isOptionalNumber(data, 'adminNotifiedAt') &&
         isOptionalNumber(data, 'emailSentAt') &&
         isOptionalNumber(data, 'usedAt') &&
         isOptionalString(data, 'usedByUid', 128) &&
@@ -130,26 +169,59 @@ service cloud.firestore {
 
     function isValidSubject(data) {
       return data.keys().hasAll(['userId', 'name', 'color', 'weeklyGoalHours', 'createdAt']) &&
-        data.keys().hasOnly(['userId', 'name', 'color', 'weeklyGoalHours', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'name', 'coefficient', 'color', 'targetAverage', 'weeklyGoalHours', 'createdAt']) &&
         isValidId(data.userId) &&
         isValidString(data.name, 1, 100) &&
+        (!('coefficient' in data) || (data.coefficient is number && data.coefficient >= 0.5 && data.coefficient <= 20)) &&
         isValidString(data.color, 4, 20) &&
+        (!('targetAverage' in data) || (data.targetAverage is number && data.targetAverage >= 0 && data.targetAverage <= 20)) &&
         data.weeklyGoalHours is number && data.weeklyGoalHours >= 0.5 && data.weeklyGoalHours <= 100 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGrade(data) {
+      return data.keys().hasAll(['userId', 'subjectId', 'title', 'score', 'maxScore', 'coefficient', 'period', 'date', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'subjectId', 'title', 'assessmentType', 'score', 'maxScore', 'coefficient', 'period', 'date', 'notes', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isValidId(data.subjectId) &&
+        isValidString(data.title, 1, 140) &&
+        (!('assessmentType' in data) || data.assessmentType == null || data.assessmentType in ['DS', 'DM', 'TP', 'INTERRO', 'EXAM']) &&
+        data.maxScore is number && data.maxScore > 0 && data.maxScore <= 1000 &&
+        data.score is number && data.score >= 0 && data.score <= data.maxScore &&
+        data.coefficient is number && data.coefficient >= 0.1 && data.coefficient <= 50 &&
+        isValidString(data.period, 1, 60) &&
+        isValidString(data.date, 4, 30) &&
+        isOptionalString(data, 'notes', 800) &&
         data.createdAt is timestamp;
     }
 
     function isValidTask(data) {
       return data.keys().hasAll(['userId', 'title', 'priority', 'status', 'estimatedMinutes', 'createdAt']) &&
-        data.keys().hasOnly(['userId', 'subjectId', 'title', 'description', 'priority', 'status', 'dueDate', 'estimatedMinutes', 'completedAt', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'subjectId', 'title', 'description', 'type', 'priority', 'status', 'dueDate', 'estimatedMinutes', 'completedAt', 'createdAt']) &&
         isValidId(data.userId) &&
         isOptionalString(data, 'subjectId', 128) &&
         isValidString(data.title, 1, 200) &&
         isOptionalString(data, 'description', 1000) &&
+        (!('type' in data) || data.type in ['HOMEWORK', 'EXAM', 'REVISION', 'PROJECT']) &&
         data.priority in ['LOW', 'MEDIUM', 'HIGH'] &&
         data.status in ['TODO', 'IN_PROGRESS', 'REVIEW', 'DONE'] &&
         isOptionalString(data, 'dueDate', 40) &&
         data.estimatedMinutes is number && data.estimatedMinutes >= 0 && data.estimatedMinutes <= 1440 &&
         isOptionalNumber(data, 'completedAt') &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudyNote(data) {
+      return data.keys().hasAll(['userId', 'title', 'content', 'tags', 'updatedAt', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'subjectId', 'title', 'content', 'tags', 'updatedAt', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isOptionalString(data, 'subjectId', 128) &&
+        isValidString(data.title, 1, 160) &&
+        isValidString(data.content, 1, 25000) &&
+        data.tags is list &&
+        data.tags.size() <= 10 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40)) &&
+        data.updatedAt is timestamp &&
         data.createdAt is timestamp;
     }
 
@@ -180,9 +252,10 @@ service cloud.firestore {
 
     function isValidStudySession(data) {
       return data.keys().hasAll(['userId', 'durationMinutes', 'mode', 'startedAt', 'endedAt', 'xpEarned', 'createdAt']) &&
-        data.keys().hasOnly(['userId', 'subjectId', 'durationMinutes', 'mode', 'startedAt', 'endedAt', 'xpEarned', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'subjectId', 'chapterLabel', 'durationMinutes', 'mode', 'startedAt', 'endedAt', 'xpEarned', 'createdAt']) &&
         isValidId(data.userId) &&
         isOptionalString(data, 'subjectId', 128) &&
+        isOptionalString(data, 'chapterLabel', 140) &&
         data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 600 &&
         data.mode in ['POMODORO', 'DEEP_50', 'CUSTOM'] &&
         data.startedAt is number &&
@@ -193,8 +266,9 @@ service cloud.firestore {
 
     function isValidActivityLog(data) {
       return data.keys().hasAll(['userId', 'action', 'entityType', 'details', 'createdAt']) &&
-        data.keys().hasOnly(['userId', 'action', 'entityType', 'entityId', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'category', 'action', 'entityType', 'entityId', 'details', 'createdAt']) &&
         isValidId(data.userId) &&
+        isOptionalString(data, 'category', 50) &&
         isValidString(data.action, 1, 80) &&
         isValidString(data.entityType, 1, 50) &&
         isOptionalString(data, 'entityId', 128) &&
@@ -229,14 +303,6 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    function isValidSpotifyTokens(data) {
-      return data.keys().hasAll(['access_token', 'refresh_token', 'expiresAt']) &&
-        data.keys().hasOnly(['access_token', 'refresh_token', 'expiresAt']) &&
-        isValidString(data.access_token, 1, 1000) &&
-        isValidString(data.refresh_token, 1, 1000) &&
-        data.expiresAt is number;
-    }
-
     // 4. Collection Rules
     match /profiles/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -252,6 +318,7 @@ service cloud.firestore {
         incoming().xp == 0 &&
         incoming().streak == 0 &&
         incoming().plan == 'FREE' &&
+        (!('aiQuotaUsed' in incoming()) || incoming().aiQuotaUsed == 0 || incoming().aiQuotaUsed == null) &&
         (incoming().role == 'STUDENT' || (incoming().role == 'ADMIN' && isBootstrapAdmin()));
       allow update: if isValidId(userId) &&
         isVerified() &&
@@ -263,7 +330,7 @@ service cloud.firestore {
           isAdmin() || (
             isOwner(userId) &&
             incoming().role == existing().role && (
-              (incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'xp', 'streak', 'lastStudyDate', 'themePreference', 'updatedAt']) &&
+              (incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'schoolLevel', 'customization', 'aiQuotaUsed', 'xp', 'streak', 'lastStudyDate', 'themePreference', 'updatedAt']) &&
                incoming().plan == existing().plan) ||
               (incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'demoExpiresAt', 'updatedAt']) &&
                existing().plan == 'PREMIUM_DEMO' &&
@@ -274,6 +341,31 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(paymentId) &&
+        isVerified() &&
+        isValidPayment(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().userEmail == request.auth.token.email &&
+        incoming().status == 'PENDING_VERIFICATION' &&
+        (!('receiptNumber' in incoming()) || incoming().receiptNumber == null) &&
+        (!('rejectionReason' in incoming()) || incoming().rejectionReason == null) &&
+        (!('validatedAt' in incoming()) || incoming().validatedAt == null) &&
+        (!('validatedBy' in incoming()) || incoming().validatedBy == null) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(paymentId) &&
+        isAdmin() &&
+        isValidPayment(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().orderReference == existing().orderReference &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receiptNumber', 'rejectionReason', 'validatedAt', 'validatedBy']);
+      allow delete: if isValidId(paymentId) && isAdmin();
     }
 
     match /leaderboard/{userId} {
@@ -350,8 +442,30 @@ service cloud.firestore {
         existing().userId == request.auth.uid &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'weeklyGoalHours']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'coefficient', 'color', 'targetAverage', 'weeklyGoalHours']);
       allow delete: if isValidId(subjectId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /grades/{gradeId} {
+      allow get: if isValidId(gradeId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(gradeId) &&
+        isVerified() &&
+        isValidGrade(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)) &&
+        getAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.userId == request.auth.uid;
+      allow update: if isValidId(gradeId) &&
+        isVerified() &&
+        isValidGrade(incoming()) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'title', 'assessmentType', 'score', 'maxScore', 'coefficient', 'period', 'date', 'notes']) &&
+        existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)) &&
+        getAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.userId == request.auth.uid;
+      allow delete: if isValidId(gradeId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
     }
 
     match /tasks/{taskId} {
@@ -371,8 +485,31 @@ service cloud.firestore {
         existing().userId == request.auth.uid &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'title', 'description', 'priority', 'status', 'dueDate', 'estimatedMinutes', 'completedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'title', 'description', 'type', 'priority', 'status', 'dueDate', 'estimatedMinutes', 'completedAt']);
       allow delete: if isValidId(taskId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /studyNotes/{noteId} {
+      allow get: if isValidId(noteId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(noteId) &&
+        isVerified() &&
+        isValidStudyNote(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('subjectId' in incoming()) || incoming().subjectId == null || incoming().subjectId == '' ||
+          (existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)) &&
+           getAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.userId == request.auth.uid));
+      allow update: if isValidId(noteId) &&
+        isVerified() &&
+        isValidStudyNote(incoming()) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'title', 'content', 'tags', 'updatedAt']);
+      allow delete: if isValidId(noteId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
     }
 
     match /flashcardDecks/{deckId} {
@@ -477,16 +614,11 @@ service cloud.firestore {
       allow delete: if isValidId(templateId) && isVerified() && (existing().authorId == request.auth.uid || isModerator());
     }
 
-    // Legacy compatibility for Spotify tokens & one-time user migration
+    // Legacy one-time task migration read access
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       match /tasks/{taskId} {
         allow list, get: if isValidId(userId) && isOwner(userId);
-      }
-      match /spotifyTokens/{tokenId} {
-        allow get: if isValidId(userId) && isValidId(tokenId) && isOwner(userId);
-        allow create, update: if isValidId(userId) && isValidId(tokenId) && isOwner(userId) && isValidSpotifyTokens(incoming());
-        allow delete: if isValidId(userId) && isValidId(tokenId) && isOwner(userId);
       }
     }
   }

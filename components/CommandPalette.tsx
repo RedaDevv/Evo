@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   LayoutDashboard,
+  GraduationCap,
   FolderKanban,
   Layers,
   BarChart3,
   Trophy,
   History,
   Settings,
+  ShieldCheck,
   Plus,
   Play,
   Sun,
@@ -15,6 +17,11 @@ import {
   Download,
   LogOut,
   X,
+  CalendarClock,
+  Palette,
+  CreditCard,
+  Printer,
+  RefreshCw,
 } from 'lucide-react';
 import {
   FlashcardDeck,
@@ -27,16 +34,22 @@ import {
 interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
+  isAdmin: boolean;
+  hasPremium?: boolean;
   theme: ThemePreference;
   subjects: Subject[];
   tasks: StudyTask[];
   decks: FlashcardDeck[];
   onNavigate: (view: WorkspaceView) => void;
   onSelectSubjectFilter: (subjectId: string) => void;
+  onOpenNewGrade: () => void;
   onOpenNewTask: () => void;
+  onOpenNewNote: () => void;
   onStartFocusTimer: () => void;
   onToggleTheme: () => void;
   onExportJson: () => void;
+  onOpenPrintableReport?: () => void;
+  onOpenCatchUpPlanning?: () => void;
   onLogout: () => void;
 }
 
@@ -52,16 +65,22 @@ interface PaletteItem {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   isOpen,
   onClose,
+  isAdmin,
+  hasPremium = false,
   theme,
   subjects,
   tasks,
   decks,
   onNavigate,
   onSelectSubjectFilter,
+  onOpenNewGrade,
   onOpenNewTask,
+  onOpenNewNote,
   onStartFocusTimer,
   onToggleTheme,
   onExportJson,
+  onOpenPrintableReport,
+  onOpenCatchUpPlanning,
   onLogout,
 }) => {
   const [query, setQuery] = useState('');
@@ -80,23 +99,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'nav-dashboard',
         group: 'Navigation',
         label: 'Tableau de bord',
-        meta: 'Vue principale et minuteur Focus',
+        meta: 'Vue principale et minuteur Focus autonome',
         icon: <LayoutDashboard size={15} />,
         onSelect: () => onNavigate('dashboard'),
       },
       {
+        id: 'nav-grades',
+        group: 'Navigation',
+        label: 'Notes & Moyennes',
+        meta: 'Relevé, graphiques et simulateur de note',
+        icon: <GraduationCap size={15} />,
+        onSelect: () => onNavigate('grades'),
+      },
+      {
         id: 'nav-projects',
         group: 'Navigation',
-        label: 'Projets & Matières',
-        meta: 'Kanban, liste des tâches et modèles',
+        label: 'Devoirs, Examens & Matières',
+        meta: 'Échéances, Kanban et modèles prêts à l’emploi',
         icon: <FolderKanban size={15} />,
         onSelect: () => onNavigate('projects'),
       },
       {
         id: 'nav-flashcards',
         group: 'Navigation',
-        label: 'Flashcards',
-        meta: 'Paquets et répétition espacée SM-2',
+        label: 'Fiches de cours & Flashcards',
+        meta: 'Fiches de synthèse et répétition espacée SM-2',
         icon: <Layers size={15} />,
         onSelect: () => onNavigate('flashcards'),
       },
@@ -120,28 +147,79 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'nav-history',
         group: 'Navigation',
         label: 'Historique & Sauvegardes',
-        meta: 'Journaux, snapshots et exports',
+        meta: 'Journaux, instantanés et exports JSON/CSV',
         icon: <History size={15} />,
         onSelect: () => onNavigate('history'),
       },
       {
+        id: 'nav-planning',
+        group: 'Navigation',
+        label: 'Planning Algo & IA',
+        meta: 'Solveur déterministe, Gemini & mode rattrapage',
+        icon: <CalendarClock size={15} />,
+        onSelect: () => onNavigate('planning'),
+      },
+      {
+        id: 'nav-customization',
+        group: 'Navigation',
+        label: 'Studio de personnalisation',
+        meta: 'Palettes, densité, widgets & règles de notes',
+        icon: <Palette size={15} />,
+        onSelect: () => onNavigate('customization'),
+      },
+      {
+        id: 'nav-billing',
+        group: 'Navigation',
+        label: 'Soutien libre (MAD) & Reçus',
+        meta: 'Contribution volontaire optionnelle, reçus et codes',
+        icon: <CreditCard size={15} />,
+        onSelect: () => onNavigate('billing'),
+      },
+      {
         id: 'nav-settings',
         group: 'Navigation',
-        label: 'Paramètres & Rôles',
-        meta: 'Profil, RBAC et demandes démo',
+        label: 'Paramètres',
+        meta: 'Profil, thème, clé API IA et administration',
         icon: <Settings size={15} />,
         onSelect: () => onNavigate('settings'),
       },
     ];
 
+    if (isAdmin) {
+      pages.push({
+        id: 'nav-admin',
+        group: 'Navigation',
+        label: 'Administration · Démo & Paiements MAD',
+        meta: 'Validation des demandes démo, paiements et rôles RBAC',
+        icon: <ShieldCheck size={15} />,
+        onSelect: () => onNavigate('admin'),
+      });
+    }
+
     const actions: PaletteItem[] = [
+      {
+        id: 'act-new-grade',
+        group: 'Actions directes',
+        label: 'Ajouter une note de classe',
+        meta: 'Ouvre le formulaire dans Notes & Moyennes',
+        icon: <Plus size={15} />,
+        onSelect: onOpenNewGrade,
+      },
       {
         id: 'act-new-task',
         group: 'Actions directes',
-        label: 'Créer une nouvelle tâche',
-        meta: 'Ouvre le formulaire de tâche',
+        label: 'Ajouter un devoir ou examen',
+        meta: 'Ouvre le formulaire dans Devoirs & Matières',
         icon: <Plus size={15} />,
         onSelect: onOpenNewTask,
+      },
+      {
+        id: 'act-new-note',
+        group: 'Actions directes',
+        label: 'Nouvelle fiche de cours',
+        meta: 'Ouvre l’éditeur de fiche de synthèse',
+        icon: <Plus size={15} />,
+        onSelect: onOpenNewNote,
       },
       {
         id: 'act-start-timer',
@@ -150,6 +228,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         meta: 'Lance la session sur le tableau de bord',
         icon: <Play size={15} />,
         onSelect: onStartFocusTimer,
+      },
+      {
+        id: 'act-catchup-planning',
+        group: 'Actions avancées',
+        label: 'Lancer le mode rattrapage Planning',
+        meta: 'Replanifie automatiquement les créneaux manqués',
+        icon: <RefreshCw size={15} />,
+        onSelect: () => (onOpenCatchUpPlanning ? onOpenCatchUpPlanning() : onNavigate('planning')),
+      },
+      {
+        id: 'act-print-report',
+        group: 'Actions avancées',
+        label: 'Éditer le bilan scolaire imprimable (PDF)',
+        meta: 'Relevé académique complet prêt à imprimer',
+        icon: <Printer size={15} />,
+        onSelect: () => (onOpenPrintableReport ? onOpenPrintableReport() : onNavigate('history')),
       },
       {
         id: 'act-toggle-theme',
@@ -181,17 +275,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       id: `sub-${s.id}`,
       group: 'Matières',
       label: s.name,
-      meta: `Objectif ${s.weeklyGoalHours}h/sem`,
+      meta: `Coeff. ${s.coefficient ?? 1} · Objectif ${s.targetAverage ?? 15}/20`,
       icon: <FolderKanban size={15} />,
       onSelect: () => {
         onSelectSubjectFilter(s.id);
-        onNavigate('projects');
+        onNavigate('grades');
       },
     }));
 
     const taskItems: PaletteItem[] = tasks.slice(0, 15).map((t) => ({
       id: `task-${t.id}`,
-      group: 'Tâches',
+      group: 'Devoirs & Examens',
       label: t.title,
       meta: `${t.status} · ${t.priority}`,
       icon: <FolderKanban size={15} />,
@@ -211,20 +305,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const q = query.trim().toLowerCase();
     if (!q) return [...actions, ...pages];
     return all.filter(
-      (i) => i.label.toLowerCase().includes(q) || (i.meta && i.meta.toLowerCase().includes(q)) || i.group.toLowerCase().includes(q)
+      (i) =>
+        i.label.toLowerCase().includes(q) ||
+        (i.meta && i.meta.toLowerCase().includes(q)) ||
+        i.group.toLowerCase().includes(q)
     );
   }, [
     query,
+    isAdmin,
+    hasPremium,
     theme,
     subjects,
     tasks,
     decks,
     onNavigate,
     onSelectSubjectFilter,
+    onOpenNewGrade,
     onOpenNewTask,
+    onOpenNewNote,
     onStartFocusTimer,
     onToggleTheme,
     onExportJson,
+    onOpenPrintableReport,
+    onOpenCatchUpPlanning,
     onLogout,
   ]);
 
@@ -254,18 +357,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-slate-950/60"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-black/50"
       role="dialog"
       aria-modal="true"
       aria-label="Palette de commandes"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden"
+        className="w-full max-w-xl bg-[var(--surface)] border border-[var(--border)] rounded-lg overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-3">
-          <Search size={16} className="text-slate-400 shrink-0" />
+        <div className="px-4 py-3 border-b border-[var(--border)] flex items-center gap-3">
+          <Search size={16} className="text-[var(--text-muted)] shrink-0" />
           <input
             type="text"
             autoFocus
@@ -274,22 +377,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="Rechercher une page, matière, tâche, paquet ou action..."
-            className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+            placeholder="Rechercher une page, matière, note, devoir ou action..."
+            className="flex-1 bg-transparent text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
           <button
             type="button"
             onClick={onClose}
             aria-label="Fermer la palette"
-            className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
           >
             <X size={16} />
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+        <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border)]">
           {items.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
               Aucun résultat pour « {query} ».
             </div>
           ) : (
@@ -306,20 +409,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   }}
                   className={`w-full px-4 py-2.5 flex items-center justify-between text-left gap-3 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-100'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                      : 'text-[var(--text)] hover:bg-[var(--surface-muted)]'
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="text-slate-400 dark:text-slate-500 shrink-0">{item.icon}</span>
+                    <span className="text-[var(--text-muted)] shrink-0">{item.icon}</span>
                     <div className="min-w-0">
                       <p className="text-xs font-medium truncate">{item.label}</p>
                       {item.meta && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{item.meta}</p>
+                        <p className="text-[11px] text-[var(--text-muted)] truncate">{item.meta}</p>
                       )}
                     </div>
                   </div>
-                  <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
                     {item.group}
                   </span>
                 </button>
@@ -328,7 +431,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           )}
         </div>
 
-        <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="px-4 py-2 border-t border-[var(--border)] bg-[var(--surface-muted)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
           <span>↑↓ pour naviguer · Entrée pour exécuter</span>
           <span className="font-mono">Échap pour fermer</span>
         </div>

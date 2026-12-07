@@ -10,24 +10,55 @@ import {
   Sun,
   Moon,
   AlertCircle,
+  ShieldCheck,
+  Palette,
+  CreditCard,
+  Eye,
+  EyeOff,
+  Sparkles,
+  Trash2,
+  Loader2,
 } from 'lucide-react';
 import {
   DemoRequest,
   DemoRequestStatus,
+  PaymentRecord,
+  PaymentStatus,
   Profile,
   StudyTemplate,
   ThemePreference,
   UserPlan,
   UserRole,
+  WorkspaceView,
 } from '../types';
-import { dbService } from '../services/database';
+import { BOOTSTRAP_ADMIN_EMAIL, dbService } from '../services/database';
+import { getPlanLabel } from '../services/planFeatures';
+import {
+  AI_PROVIDER_OPTIONS,
+  AiProviderId,
+  AiStatusInfo,
+  clearUserApiKey,
+  detectAiProviderFromKey,
+  fetchAiStatus,
+  getDefaultModelForProvider,
+  getProviderLabel,
+  getUserAiSettings,
+  maskApiKey,
+  saveUserAiSettings,
+  testAiConnection,
+} from '../services/aiService';
 
 interface SettingsViewProps {
+  mode?: 'settings' | 'admin';
   profile: Profile;
   theme: ThemePreference;
   onToggleTheme: () => void;
   templates: StudyTemplate[];
   demoRequests: DemoRequest[];
+  payments?: PaymentRecord[];
+  initialAdminTab?: 'demo' | 'payments' | 'rbac';
+  onOpenAdmin?: () => void;
+  onNavigate?: (view: WorkspaceView) => void;
 }
 
 interface DispatchPreview {
@@ -43,18 +74,25 @@ interface DispatchPreview {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  mode = 'settings',
   profile,
   theme,
   onToggleTheme,
   templates,
   demoRequests,
+  payments = [],
+  initialAdminTab = 'demo',
+  onOpenAdmin,
+  onNavigate,
 }) => {
   // Profile edit & demo code activation
   const [nameInput, setNameInput] = useState(profile.fullName);
+  const [schoolLevelInput, setSchoolLevelInput] = useState(profile.schoolLevel || '');
   const [demoCodeInput, setDemoCodeInput] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Admin state
+  const [adminTab, setAdminTab] = useState<'demo' | 'payments' | 'rbac'>(initialAdminTab);
   const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
   const [loadingProfiles, setLoadingProfiles] = useState(false);
   const [reqFilter, setReqFilter] = useState<'ALL' | DemoRequestStatus>('ALL');
@@ -63,12 +101,127 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [rejectReason, setRejectReason] = useState('');
   const [dispatchPreview, setDispatchPreview] = useState<DispatchPreview | null>(null);
 
+  // Admin Payment state
+  const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentStatus>('ALL');
+  const [rejectingPayId, setRejectingPayId] = useState<string | null>(null);
+  const [rejectPayReason, setRejectPayReason] = useState('');
+
+  // Personal AI Key state (multi-provider, stored locally in browser localStorage)
+  const initialAiSettings = useMemo(() => getUserAiSettings(), []);
+  const [aiKeyInput, setAiKeyInput] = useState(initialAiSettings.apiKey);
+  const [aiProviderInput, setAiProviderInput] = useState<AiProviderId>(initialAiSettings.provider);
+  const [aiModelInput, setAiModelInput] = useState(initialAiSettings.model);
+  const [aiEndpointInput, setAiEndpointInput] = useState(initialAiSettings.customEndpoint);
+  const [savedAiKeyPreview, setSavedAiKeyPreview] = useState(() => maskApiKey(initialAiSettings.apiKey));
+  const [showAiKey, setShowAiKey] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiStatusInfo>({
+    serverConfigured: false,
+    userKeyConfigured: initialAiSettings.apiKey.length >= 8,
+    envConfigured: false,
+    activeSource: initialAiSettings.apiKey.length >= 8 ? 'user' : 'none',
+    provider: initialAiSettings.provider,
+    detectedProvider: detectAiProviderFromKey(
+      initialAiSettings.apiKey,
+      initialAiSettings.provider,
+      initialAiSettings.customEndpoint
+    ),
+    model: initialAiSettings.model,
+    customEndpoint: initialAiSettings.customEndpoint,
+  });
+  const [isTestingAi, setIsTestingAi] = useState(false);
+  const [aiFeedback, setAiFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    setAdminTab(initialAdminTab);
+  }, [initialAdminTab]);
+
+  useEffect(() => {
+    if (mode === 'settings') {
+      fetchAiStatus().then(setAiStatus).catch(() => {});
+    }
+  }, [mode]);
+
   const isAdmin = profile.role === 'ADMIN';
   const isModerator = profile.role === 'MODERATOR' || isAdmin;
+  const pendingDemoCount = useMemo(
+    () => demoRequests.filter((r) => r.status === 'PENDING').length,
+    [demoRequests]
+  );
+  const pendingPaymentCount = useMemo(
+    () => payments.filter((p) => p.status === 'PENDING_VERIFICATION').length,
+    [payments]
+  );
+
+  useEffect(() => {
+    setNameInput(profile.fullName);
+    setSchoolLevelInput(profile.schoolLevel || '');
+  }, [profile.fullName, profile.schoolLevel]);
 
   const notify = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
     setTimeout(() => setFeedback(null), 5000);
+  };
+
+  const handleSaveAiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = aiKeyInput.trim();
+    if (cleaned.length > 0 && cleaned.length < 8) {
+      setAiFeedback({ type: 'err', text: 'Clé API trop courte. Vérifiez la clé saisie.' });
+      return;
+    }
+    if (aiProviderInput === 'custom' && !aiEndpointInput.trim().startsWith('https://')) {
+      setAiFeedback({
+        type: 'err',
+        text: 'Pour un fournisseur personnalisé, renseignez une URL HTTPS valide.',
+      });
+      return;
+    }
+    saveUserAiSettings({
+      apiKey: cleaned,
+      provider: aiProviderInput,
+      model: aiModelInput.trim(),
+      customEndpoint: aiEndpointInput.trim(),
+    });
+    setSavedAiKeyPreview(maskApiKey(cleaned));
+    const status = await fetchAiStatus();
+    setAiStatus(status);
+    setAiFeedback({
+      type: 'ok',
+      text: cleaned
+        ? `Configuration IA enregistrée localement (${getProviderLabel(status.detectedProvider)}).`
+        : 'Clé API personnelle effacée.',
+    });
+  };
+
+  const handleClearAiKey = async () => {
+    clearUserApiKey();
+    setAiKeyInput('');
+    setAiProviderInput('auto');
+    setAiModelInput('');
+    setAiEndpointInput('');
+    setSavedAiKeyPreview('');
+    const status = await fetchAiStatus();
+    setAiStatus(status);
+    setAiFeedback({ type: 'ok', text: 'Clé et réglages IA supprimés du navigateur.' });
+  };
+
+  const handleTestAiConnection = async () => {
+    setIsTestingAi(true);
+    setAiFeedback(null);
+    try {
+      const candidate = aiKeyInput.trim();
+      const res = await testAiConnection({
+        apiKey: candidate || undefined,
+        provider: aiProviderInput,
+        model: aiModelInput.trim(),
+        customEndpoint: aiEndpointInput.trim(),
+      });
+      setAiFeedback({ type: 'ok', text: res.message });
+    } catch (err: any) {
+      setAiFeedback({ type: 'err', text: err?.message || 'Échec de la connexion IA.' });
+    } finally {
+      setIsTestingAi(false);
+    }
   };
 
   const loadProfiles = async () => {
@@ -85,18 +238,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   useEffect(() => {
-    if (isAdmin) loadProfiles();
-  }, [isAdmin]);
+    if (isAdmin && mode === 'admin') {
+      loadProfiles();
+    }
+  }, [isAdmin, mode]);
 
-  const handleSaveName = async (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (nameInput.trim().length < 2) {
       notify('err', 'Le nom complet doit contenir au moins 2 caractères.');
       return;
     }
     try {
-      await dbService.updateProfileName(profile.userId, nameInput);
-      notify('ok', 'Nom de profil mis à jour.');
+      await dbService.updateProfileInfo(profile.userId, nameInput, schoolLevelInput);
+      notify('ok', 'Informations du profil enregistrées.');
     } catch (err: any) {
       notify('err', err?.message || 'Erreur lors de la mise à jour.');
     }
@@ -107,10 +262,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const exp = await dbService.activateDemoCode(profile, demoCodeInput);
       setDemoCodeInput('');
-      notify(
-        'ok',
-        `Accès PREMIUM_DEMO activé jusqu'au ${new Date(exp).toLocaleDateString('fr-FR')}.`
-      );
+      notify('ok', `Accès PREMIUM_DEMO activé jusqu'au ${new Date(exp).toLocaleDateString('fr-FR')}.`);
     } catch (err: any) {
       notify('err', err?.message || 'Code invalide ou expiré.');
     }
@@ -161,6 +313,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     notify('ok', `${label} copié dans le presse-papiers.`);
   };
 
+  const handleValidatePayment = async (p: PaymentRecord) => {
+    try {
+      await dbService.validatePaymentOrder(profile.userId, p);
+      notify('ok', `Paiement ${p.orderReference} validé (${p.amountMad} MAD) · Compte passé en PREMIUM.`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Impossible de valider le paiement.');
+    }
+  };
+
+  const handleRejectPayment = async (p: PaymentRecord) => {
+    try {
+      await dbService.rejectPaymentOrder(profile.userId, p, rejectPayReason);
+      setRejectingPayId(null);
+      setRejectPayReason('');
+      notify('ok', `Paiement ${p.orderReference} refusé.`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Erreur lors du refus.');
+    }
+  };
+
   const filteredRequests = useMemo(() => {
     const q = reqSearch.trim().toLowerCase();
     return demoRequests.filter((r) => {
@@ -177,6 +349,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
   }, [demoRequests, reqFilter, reqSearch]);
 
+  const filteredPayments = useMemo(() => {
+    if (paymentFilter === 'ALL') return payments;
+    return payments.filter((p) => p.status === paymentFilter);
+  }, [payments, paymentFilter]);
+
+  if (mode === 'admin' && !isAdmin) {
+    return (
+      <div className="p-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center space-y-2">
+        <p className="text-sm font-semibold text-[var(--text-primary)]">Accès réservé aux administrateurs</p>
+        <p className="text-xs text-[var(--text-secondary)]">
+          Seul le compte administrateur ({BOOTSTRAP_ADMIN_EMAIL}) peut valider les demandes de démo et gérer les rôles.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {feedback && (
@@ -192,154 +380,429 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* Account & Theme */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-6 p-6 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-5">
-          <div className="border-b border-slate-200 dark:border-slate-800 pb-3">
-            <h2 className="font-display text-base font-semibold">Profil & Préférences</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {profile.email} · Rôle {profile.role} · Plan {profile.plan}
-            </p>
-          </div>
-
-          <form onSubmit={handleSaveName} className="space-y-3">
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Nom complet affiché
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
-                className="flex-1 px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-              >
-                Enregistrer
-              </button>
-            </div>
-          </form>
-
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-900 dark:text-slate-100">Thème de l’interface</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Actuel : {theme === 'dark' ? 'Sombre (ardoise)' : 'Clair (blanc cassé)'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-              Basculer
-            </button>
-          </div>
-        </section>
-
-        {/* Plan & Code Activation */}
-        <section className="lg:col-span-6 p-6 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-5">
-          <div className="border-b border-slate-200 dark:border-slate-800 pb-3">
-            <h2 className="font-display text-base font-semibold">Abonnement & Code Démo Premium</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Statut actuel : <span className="font-mono font-semibold">{profile.plan}</span>
-              {profile.plan === 'PREMIUM_DEMO' && profile.demoExpiresAt
-                ? ` · Expire le ${new Date(profile.demoExpiresAt).toLocaleDateString('fr-FR')}`
-                : ''}
-            </p>
-          </div>
-
-          <form onSubmit={handleActivateCode} className="space-y-3">
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Activer un code démo reçu par e-mail
-            </label>
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <KeyRound size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={demoCodeInput}
-                  onChange={(e) => setDemoCodeInput(e.target.value.toUpperCase())}
-                  placeholder="EVO-DEMO-XXXXXX-2026"
-                  className="w-full pl-9 pr-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs uppercase"
-                />
+      {mode === 'settings' && (
+        <>
+          {/* Account & Theme */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <section className="lg:col-span-6 p-6 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-5">
+              <div className="border-b border-[var(--border-subtle)] pb-3">
+                <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">Profil &amp; Préférences</h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {profile.email} · Rôle {profile.role} · Plan {profile.plan}
+                </p>
               </div>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer whitespace-nowrap"
-              >
-                Activer
-              </button>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Le code est personnel et doit correspondre à votre adresse ({profile.email}).
-            </p>
-          </form>
-        </section>
-      </div>
 
-      {/* Moderator Section */}
-      {isModerator && (
-        <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
-            <h3 className="font-display text-base font-semibold">Modération des modèles partagés</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Rôle MODERATOR / ADMIN · Validez ou masquez les modèles proposés par la communauté
-            </p>
-          </div>
-          {templates.length === 0 ? (
-            <div className="p-6 text-center text-xs text-slate-500">Aucun modèle enregistré.</div>
-          ) : (
-            <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {templates.map((tpl) => (
-                <div key={tpl.id} className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <form onSubmit={handleSaveProfile} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Nom complet affiché
+                  </label>
+                  <input
+                    type="text"
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Établissement / Niveau d’études
+                  </label>
+                  <input
+                    type="text"
+                    value={schoolLevelInput}
+                    onChange={(e) => setSchoolLevelInput(e.target.value)}
+                    placeholder="Ex. Terminale, L2 Informatique..."
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-sm"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
+                  >
+                    Enregistrer le profil
+                  </button>
+                </div>
+              </form>
+
+              <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-medium text-[var(--text-primary)]">Thème de l’interface</p>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Actuel : {theme === 'dark' ? 'Sombre (secondaire)' : 'Anthropic Clair (par défaut)'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  className="px-3.5 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+                  Basculer
+                </button>
+              </div>
+            </section>
+
+            {/* Accès 100% Gratuit & Code optionnel */}
+            <section className="lg:col-span-6 p-6 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-5 flex flex-col justify-between">
+              <div className="space-y-5">
+                <div className="border-b border-[var(--border-subtle)] pb-3 flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <p className="font-semibold text-slate-900 dark:text-slate-100">{tpl.title}</p>
-                    <p className="text-slate-500 dark:text-slate-400">
-                      Par {tpl.authorName} · {tpl.category} · Statut{' '}
-                      <span className="font-mono">{tpl.moderationStatus}</span>
+                    <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                      Accès &amp; Modules avancés
+                    </h2>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Statut actuel : <span className="font-semibold text-[var(--text-primary)]">{getPlanLabel(profile)}</span>
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  {onNavigate && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('customization')}
+                        className="px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                      >
+                        <Palette size={13} /> Studio UI
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('billing')}
+                        className="px-2.5 py-1.5 rounded-md bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <CreditCard size={13} /> Soutien libre (MAD)
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/30 space-y-1.5">
+                  <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+                    <CheckCircle2 size={14} /> 100 % gratuit — Toutes les fonctionnalités sont débloquées
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                    Planning algorithmique &amp; IA, Studio de personnalisation, simulateurs de notes, sauvegardes illimitées et bilan PDF sont disponibles librement dès la connexion.
+                  </p>
+                </div>
+
+                <form onSubmit={handleActivateCode} className="space-y-2.5 pt-1">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Activer un code administratif optionnel (si reçu par e-mail)
+                  </label>
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <KeyRound size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                      <input
+                        type="text"
+                        value={demoCodeInput}
+                        onChange={(e) => setDemoCodeInput(e.target.value.toUpperCase())}
+                        placeholder="EVO-DEMO-XXXX-XXXX"
+                        className="w-full pl-9 pr-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-mono text-xs uppercase"
+                      />
+                    </div>
                     <button
-                      type="button"
-                      onClick={() => dbService.moderateTemplate(profile.userId, tpl.id, 'APPROVED', true)}
-                      className="px-3 py-1 rounded border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                      type="submit"
+                      className="px-4 py-2 rounded-md text-xs font-medium border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
                     >
-                      Approuver
+                      Valider
                     </button>
+                  </div>
+                </form>
+              </div>
+
+              {isAdmin && onOpenAdmin && (
+                <div className="pt-4 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      Console d’administration
+                    </p>
+                    <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+                      {pendingDemoCount} demande(s) · {pendingPaymentCount} reçu(s) en attente
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenAdmin}
+                    className="px-3.5 py-2 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ShieldCheck size={14} /> Ouvrir Admin
+                  </button>
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Intelligence Artificielle (Multi-Fournisseurs · Toute Clé API) */}
+          <section className="p-6 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Sparkles size={16} className="text-[var(--accent-primary)]" />
+                  <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                    Intelligence Artificielle (Clé API libre)
+                  </h2>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Compatible avec n’importe quelle clé API (Gemini, OpenAI, Anthropic Claude, Mistral, Groq, OpenRouter ou endpoint compatible OpenAI) pour le Planning IA et le studio Cours → Flashcards. Tous les autres outils fonctionnent sans clé.
+                </p>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium border ${
+                  aiStatus.activeSource === 'user' || aiStatus.activeSource === 'server' || aiStatus.activeSource === 'env'
+                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                }`}
+              >
+                {aiStatus.activeSource === 'user'
+                  ? `${getProviderLabel(aiStatus.detectedProvider)} · ${savedAiKeyPreview}`
+                  : aiStatus.activeSource === 'server'
+                  ? 'Clé serveur configurée'
+                  : aiStatus.activeSource === 'env'
+                  ? 'Clé locale configurée'
+                  : 'Non configurée (optionnel)'}
+              </span>
+            </div>
+
+            <form onSubmit={handleSaveAiKey} className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                <div className="md:col-span-5">
+                  <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                    Fournisseur
+                  </label>
+                  <select
+                    value={aiProviderInput}
+                    onChange={(e) => setAiProviderInput(e.target.value as AiProviderId)}
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+                  >
+                    {AI_PROVIDER_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-7">
+                  <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                    Clé API personnelle (détection automatique par préfixe ou choix manuel)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showAiKey ? 'text' : 'password'}
+                      value={aiKeyInput}
+                      onChange={(e) => setAiKeyInput(e.target.value)}
+                      placeholder="AIza…, sk-…, sk-ant-…, gsk_…, sk-or-…"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="w-full pl-3 pr-10 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-mono text-xs"
+                    />
                     <button
                       type="button"
-                      onClick={() => dbService.moderateTemplate(profile.userId, tpl.id, 'REJECTED', false)}
-                      className="px-3 py-1 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      onClick={() => setShowAiKey((v) => !v)}
+                      aria-label={showAiKey ? 'Masquer la clé' : 'Afficher la clé'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
-                      Refuser
+                      {showAiKey ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
                   </div>
                 </div>
-              ))}
-            </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                <div className={aiProviderInput === 'custom' ? 'md:col-span-5' : 'md:col-span-6'}>
+                  <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                    Modèle (optionnel — défaut :{' '}
+                    <span className="font-mono">
+                      {getDefaultModelForProvider(
+                        detectAiProviderFromKey(aiKeyInput, aiProviderInput, aiEndpointInput)
+                      )}
+                    </span>
+                    )
+                  </label>
+                  <input
+                    type="text"
+                    value={aiModelInput}
+                    onChange={(e) => setAiModelInput(e.target.value)}
+                    placeholder="Laisser vide pour le modèle recommandé"
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-mono text-xs"
+                  />
+                </div>
+
+                {aiProviderInput === 'custom' && (
+                  <div className="md:col-span-7">
+                    <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                      URL Endpoint compatible OpenAI (HTTPS)
+                    </label>
+                    <input
+                      type="url"
+                      value={aiEndpointInput}
+                      onChange={(e) => setAiEndpointInput(e.target.value)}
+                      placeholder="https://api.exemple.com/v1/chat/completions"
+                      className="w-full px-3 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-mono text-xs"
+                    />
+                  </div>
+                )}
+
+                <div
+                  className={`flex flex-wrap items-end gap-2 ${
+                    aiProviderInput === 'custom' ? 'md:col-span-12' : 'md:col-span-6'
+                  }`}
+                >
+                  <button
+                    type="submit"
+                    className="px-3.5 py-2 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
+                  >
+                    Enregistrer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTestAiConnection}
+                    disabled={isTestingAi}
+                    className="px-3.5 py-2 rounded-md text-xs font-medium border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isTestingAi ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                    Tester la clé
+                  </button>
+                  {(aiStatus.userKeyConfigured || aiKeyInput.trim().length > 0) && (
+                    <button
+                      type="button"
+                      onClick={handleClearAiKey}
+                      className="px-3 py-2 rounded-md text-xs font-medium border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-red-600 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 size={13} /> Effacer
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {aiFeedback && (
+                <div
+                  className={`px-3 py-2 rounded-md border text-xs flex items-center gap-2 ${
+                    aiFeedback.type === 'ok'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                  }`}
+                >
+                  {aiFeedback.type === 'ok' ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                  <span>{aiFeedback.text}</span>
+                </div>
+              )}
+
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                Sécurité : votre clé reste stockée uniquement dans votre navigateur (<span className="font-mono">localStorage</span>) et n’est jamais enregistrée dans la base de données Firestore. Ne collez jamais une clé API dans du code source public ou dans une conversation partagée.
+              </p>
+            </form>
+          </section>
+
+          {/* Moderator Section */}
+          {isModerator && (
+            <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[var(--border-subtle)]">
+                <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">Modération des modèles partagés</h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Rôle MODERATOR / ADMIN · Validez ou masquez les modèles proposés par la communauté
+                </p>
+              </div>
+              {templates.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[var(--text-muted)]">Aucun modèle enregistré.</div>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {templates.map((tpl) => (
+                    <div key={tpl.id} className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div>
+                        <p className="font-semibold text-[var(--text-primary)]">{tpl.title}</p>
+                        <p className="text-[var(--text-secondary)]">
+                          Par {tpl.authorName} · {tpl.category} · Statut{' '}
+                          <span className="font-mono">{tpl.moderationStatus}</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => dbService.moderateTemplate(profile.userId, tpl.id, 'APPROVED', true)}
+                          className="px-3 py-1 rounded border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                        >
+                          Approuver
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dbService.moderateTemplate(profile.userId, tpl.id, 'REJECTED', false)}
+                          className="px-3 py-1 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                        >
+                          Refuser
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
-        </section>
+        </>
       )}
 
-      {/* Admin Console */}
-      {isAdmin && (
+      {/* Admin Console Mode */}
+      {mode === 'admin' && isAdmin && (
         <div className="space-y-6">
+          <div className="p-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-[var(--text-primary)]">
+                Administration · Démo, Paiements Maroc (MAD) &amp; RBAC
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Compte administrateur : {BOOTSTRAP_ADMIN_EMAIL} ·{' '}
+                <span className="font-mono tabular-nums">{pendingDemoCount}</span> démo(s) ·{' '}
+                <span className="font-mono tabular-nums">{pendingPaymentCount}</span> paiement(s) MAD en attente
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-md bg-[var(--bg-hover)] border border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setAdminTab('demo')}
+                className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+                  adminTab === 'demo'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                }`}
+              >
+                Demandes Démo ({pendingDemoCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdminTab('payments')}
+                className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+                  adminTab === 'payments'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                }`}
+              >
+                Paiements MAD ({pendingPaymentCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdminTab('rbac')}
+                className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+                  adminTab === 'rbac'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                }`}
+              >
+                Comptes &amp; RBAC ({allProfiles.length})
+              </button>
+            </div>
+          </div>
+
           {/* Email Dispatch Drawer if just approved/rejected */}
           {dispatchPreview && (
-            <section className="p-6 rounded-lg border border-indigo-600/40 bg-white dark:bg-slate-900 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <section className="p-6 rounded-lg border border-[var(--accent-border)] bg-[var(--bg-surface)] space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
                 <div>
-                  <h3 className="font-display text-sm font-semibold">
+                  <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
                     {dispatchPreview.type === 'APPROVED'
                       ? `Transmission du code à ${dispatchPreview.to}`
                       : `Notification de refus à ${dispatchPreview.to}`}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                     {dispatchPreview.emailDispatchedViaServer
                       ? 'E-mail envoyé automatiquement via le serveur et horodaté dans Firestore.'
                       : dispatchPreview.emailDispatchNote ||
@@ -349,28 +812,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setDispatchPreview(null)}
-                  className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                  className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   Fermer
                 </button>
               </div>
 
               {dispatchPreview.activationCode && (
-                <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                  <span className="font-mono text-sm font-bold tracking-wider">
+                <div className="p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-between gap-3">
+                  <span className="font-mono text-sm font-bold tracking-wider text-[var(--text-primary)]">
                     {dispatchPreview.activationCode}
                   </span>
                   <button
                     type="button"
                     onClick={() => copyText(dispatchPreview.activationCode!, 'Code')}
-                    className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Copy size={12} /> Copier le code
                   </button>
                 </div>
               )}
 
-              <pre className="p-3 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs whitespace-pre-wrap font-sans text-slate-700 dark:text-slate-300">
+              <pre className="p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs whitespace-pre-wrap font-sans text-[var(--text-secondary)]">
                 {dispatchPreview.text}
               </pre>
 
@@ -378,47 +841,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <a
                   href={dispatchPreview.mailtoHref}
                   onClick={() => dbService.markDemoEmailSent(dispatchPreview.requestId)}
-                  className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1.5"
                 >
                   <Mail size={14} /> Ouvrir dans mon client e-mail (mailto)
                 </a>
                 <button
                   type="button"
                   onClick={() => copyText(`${dispatchPreview.subject}\n\n${dispatchPreview.text}`, 'E-mail complet')}
-                  className="px-4 py-2 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-md text-xs font-medium border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Copy size={14} /> Copier l’e-mail & le code
+                  <Copy size={14} /> Copier l’e-mail &amp; le code
                 </button>
               </div>
             </section>
           )}
 
           {/* Demo Requests Review */}
-          <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          {adminTab === 'demo' && (
+          <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+            <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-display text-base font-semibold">
+                <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
                   Demandes de démo Premium ({demoRequests.length})
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-[var(--text-secondary)]">
                   Acceptez pour générer un code valable 7 jours (accès 14 jours) ou refusez avec motif.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
-                  <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
                   <input
                     type="text"
                     value={reqSearch}
                     onChange={(e) => setReqSearch(e.target.value)}
                     placeholder="Rechercher..."
-                    className="pl-8 pr-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    className="pl-8 pr-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
                   />
                 </div>
                 <select
                   value={reqFilter}
                   onChange={(e) => setReqFilter(e.target.value as 'ALL' | DemoRequestStatus)}
-                  className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  className="px-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
                 >
                   <option value="ALL">Tous statuts</option>
                   <option value="PENDING">En attente (PENDING)</option>
@@ -429,30 +893,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             {filteredRequests.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              <div className="p-8 text-center text-xs text-[var(--text-muted)]">
                 Aucune demande de démo enregistrée pour ce filtre.
               </div>
             ) : (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              <div className="divide-y divide-[var(--border-subtle)]">
                 {filteredRequests.map((req) => (
                   <div key={req.id} className="p-5 space-y-3">
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div className="space-y-1">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <p className="text-sm font-semibold text-[var(--text-primary)]">
                           {req.fullName}{' '}
-                          <span className="font-normal text-slate-500 dark:text-slate-400">· {req.email}</span>
+                          <span className="font-normal text-[var(--text-muted)]">· {req.email}</span>
                         </p>
-                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                        <p className="text-xs text-[var(--text-secondary)]">
                           {req.schoolOrLevel} ·{' '}
                           <span className="font-mono tabular-nums">
                             {new Date(req.createdAt).toLocaleDateString('fr-FR')}
                           </span>
+                          {req.adminNotifiedAt && ' · Alerte admin envoyée'}
                         </p>
-                        {req.objective && (
-                          <p className="text-xs text-slate-500 dark:text-slate-400">{req.objective}</p>
-                        )}
+                        {req.objective && <p className="text-xs text-[var(--text-muted)]">{req.objective}</p>}
                         {req.activationCode && (
-                          <p className="text-xs font-mono text-indigo-600 dark:text-indigo-400">
+                          <p className="text-xs font-mono text-[var(--accent-primary)]">
                             Code : {req.activationCode}{' '}
                             {req.usedAt
                               ? `· Utilisé le ${new Date(req.usedAt).toLocaleDateString('fr-FR')}`
@@ -470,7 +933,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono text-[11px] px-2 py-1 rounded border border-slate-200 dark:border-slate-700">
+                        <span className="font-mono text-[11px] px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
                           {req.status}
                         </span>
                         {req.status === 'PENDING' && (
@@ -478,7 +941,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleApproveRequest(req)}
-                              className="px-3 py-1.5 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1 cursor-pointer"
+                              className="px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1 cursor-pointer"
                             >
                               <CheckCircle2 size={13} /> Accepter
                             </button>
@@ -498,13 +961,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
 
                     {rejectingId === req.id && (
-                      <div className="pt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 dark:border-slate-800">
+                      <div className="pt-2 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)]">
                         <input
                           type="text"
                           value={rejectReason}
                           onChange={(e) => setRejectReason(e.target.value)}
                           placeholder="Motif du refus (optionnel)..."
-                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
                         />
                         <button
                           type="button"
@@ -516,7 +979,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setRejectingId(null)}
-                          className="px-3 py-1.5 rounded-md text-xs border border-slate-300 dark:border-slate-700 cursor-pointer"
+                          className="px-3 py-1.5 rounded-md text-xs border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                         >
                           Annuler
                         </button>
@@ -527,15 +990,141 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
           </section>
+          )}
+
+          {/* Morocco MAD Payments Verification */}
+          {adminTab === 'payments' && (
+          <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+            <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                  Paiements Maroc (MAD) ({payments.length})
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Vérifiez la référence CMI, RIB ou Bon espèces, puis validez pour passer le compte en PREMIUM et générer le reçu officiel.
+                </p>
+              </div>
+              <select
+                value={paymentFilter}
+                onChange={(e) => setPaymentFilter(e.target.value as 'ALL' | PaymentStatus)}
+                className="px-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+              >
+                <option value="ALL">Tous statuts</option>
+                <option value="PENDING_VERIFICATION">En vérification</option>
+                <option value="PAID">Payés &amp; Validés</option>
+                <option value="REJECTED">Refusés</option>
+              </select>
+            </div>
+
+            {filteredPayments.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                Aucune commande de paiement MAD enregistrée pour ce filtre.
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {filteredPayments.map((p) => (
+                  <div key={p.id} className="p-5 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-[var(--text-primary)]">
+                            {p.orderReference}
+                          </span>
+                          <span className="font-mono tabular-nums text-xs font-semibold text-[var(--accent-primary)]">
+                            {p.amountMad} MAD ({p.billingCycle === 'ANNUAL' ? 'Annuel' : 'Mensuel'})
+                          </span>
+                          <span className="text-[11px] font-mono px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                            {p.paymentMethod}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          {p.fullName} · <span className="text-[var(--text-muted)]">{p.userEmail}</span> ·{' '}
+                          <span className="font-mono tabular-nums">{new Date(p.createdAt).toLocaleString('fr-FR')}</span>
+                        </p>
+                        {p.proofReference && (
+                          <p className="text-xs font-mono text-[var(--text-secondary)]">
+                            Justificatif client : {p.proofReference}
+                          </p>
+                        )}
+                        {p.receiptNumber && (
+                          <p className="text-xs font-mono text-emerald-700 dark:text-emerald-400">
+                            Reçu émis : {p.receiptNumber}
+                          </p>
+                        )}
+                        {p.rejectionReason && (
+                          <p className="text-xs text-red-600 dark:text-red-400">Motif : {p.rejectionReason}</p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono text-[11px] px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                          {p.status}
+                        </span>
+                        {p.status === 'PENDING_VERIFICATION' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleValidatePayment(p)}
+                              className="px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <CheckCircle2 size={13} /> Valider &amp; Activer Premium
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectingPayId(p.id);
+                                setRejectPayReason('');
+                              }}
+                              className="px-3 py-1.5 rounded-md text-xs font-medium border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <XCircle size={13} /> Refuser
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {rejectingPayId === p.id && (
+                      <div className="pt-2 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)]">
+                        <input
+                          type="text"
+                          value={rejectPayReason}
+                          onChange={(e) => setRejectPayReason(e.target.value)}
+                          placeholder="Motif du refus (ex: justificatif illisible ou montant non reçu)..."
+                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRejectPayment(p)}
+                          className="px-3 py-1.5 rounded-md text-xs font-semibold bg-red-600 text-white cursor-pointer"
+                        >
+                          Confirmer le refus
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRejectingPayId(null)}
+                          className="px-3 py-1.5 rounded-md text-xs border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        >
+                          Annuler
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+          )}
 
           {/* RBAC User Management */}
-          <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+          {adminTab === 'rbac' && (
+          <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+            <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-4">
               <div>
-                <h3 className="font-display text-base font-semibold">
-                  Gestion des comptes & Rôles RBAC ({allProfiles.length})
+                <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                  Gestion des comptes &amp; Rôles RBAC ({allProfiles.length})
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-[var(--text-secondary)]">
                   Attributions STUDENT · MODERATOR · ADMIN et gestion des plans
                 </p>
               </div>
@@ -543,7 +1132,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 onClick={loadProfiles}
                 disabled={loadingProfiles}
-                className="px-3 py-1.5 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw size={13} className={loadingProfiles ? 'animate-spin' : ''} /> Actualiser
               </button>
@@ -552,7 +1141,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse min-w-[660px]">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-secondary)]">
                     <th className="py-3 px-6">Utilisateur</th>
                     <th className="py-3 px-6">E-mail</th>
                     <th className="py-3 px-6">XP</th>
@@ -560,14 +1149,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <th className="py-3 px-6">Plan</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                <tbody className="divide-y divide-[var(--border-subtle)] text-xs">
                   {allProfiles.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-6 font-medium text-slate-900 dark:text-slate-100">
-                        {u.fullName}
-                      </td>
-                      <td className="py-3 px-6 text-slate-600 dark:text-slate-300">{u.email}</td>
-                      <td className="py-3 px-6 font-mono tabular-nums">{u.xp}</td>
+                    <tr key={u.id} className="hover:bg-[var(--bg-hover)]/60">
+                      <td className="py-3 px-6 font-medium text-[var(--text-primary)]">{u.fullName}</td>
+                      <td className="py-3 px-6 text-[var(--text-secondary)]">{u.email}</td>
+                      <td className="py-3 px-6 font-mono tabular-nums text-[var(--text-primary)]">{u.xp}</td>
                       <td className="py-3 px-6">
                         <select
                           value={u.role}
@@ -576,7 +1163,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             await dbService.updateUserRoleAndPlan(profile.userId, u.id, { role });
                             setAllProfiles((prev) => prev.map((p) => (p.id === u.id ? { ...p, role } : p)));
                           }}
-                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                          className="px-2 py-1 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
                         >
                           <option value="STUDENT">STUDENT</option>
                           <option value="MODERATOR">MODERATOR</option>
@@ -591,7 +1178,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             await dbService.updateUserRoleAndPlan(profile.userId, u.id, { plan });
                             setAllProfiles((prev) => prev.map((p) => (p.id === u.id ? { ...p, plan } : p)));
                           }}
-                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                          className="px-2 py-1 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
                         >
                           <option value="FREE">FREE</option>
                           <option value="PREMIUM_DEMO">PREMIUM_DEMO</option>
@@ -604,6 +1191,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </table>
             </div>
           </section>
+          )}
         </div>
       )}
     </div>

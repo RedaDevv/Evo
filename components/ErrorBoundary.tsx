@@ -33,19 +33,19 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       }
 
       return (
-        <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4">
+        <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-[var(--surface)] border border-[var(--border)] rounded-lg p-6 space-y-4">
             <div className="flex items-start gap-3">
               <AlertCircle size={20} className="text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <h2 className="font-display text-base font-semibold">Une erreur applicative est survenue</h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 break-words leading-relaxed">{friendly}</p>
+                <h2 className="font-display text-base font-semibold text-[var(--text)]">Une erreur applicative est survenue</h2>
+                <p className="text-xs text-[var(--text-muted)] break-words leading-relaxed">{friendly}</p>
               </div>
             </div>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
             >
               <RefreshCw size={14} /> Recharger l’application
             </button>

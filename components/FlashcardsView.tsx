@@ -1,13 +1,40 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, Edit3, Play, ArrowLeft, RotateCw, X } from 'lucide-react';
-import { Flashcard, FlashcardDeck, Profile, Subject } from '../types';
+import {
+  Plus,
+  Trash2,
+  Edit3,
+  Play,
+  ArrowLeft,
+  RotateCw,
+  RotateCcw,
+  X,
+  FileText,
+  Layers,
+  Search,
+  Sparkles,
+  Target,
+  AlertCircle,
+  Loader2,
+  Check,
+  Download,
+  Upload,
+} from 'lucide-react';
+import { Flashcard, FlashcardDeck, Profile, StudyNote, Subject } from '../types';
 import { computeSm2Update, dbService } from '../services/database';
+import { getWeakFlashcards, requestNoteToFlashcards } from '../services/calendarSolver';
+import { isPremiumActive } from '../services/planFeatures';
+import { PremiumBadge, PremiumGateCard } from './PremiumGate';
 
 interface FlashcardsViewProps {
   profile: Profile;
   subjects: Subject[];
+  notes: StudyNote[];
   decks: FlashcardDeck[];
   flashcards: Flashcard[];
+  externalNewNoteSignal: number;
+  onUpgradeBilling?: () => void;
+  onRequestDemo?: () => void;
+  onActivateCode?: () => void;
 }
 
 function renderFormattedText(content: string) {
@@ -21,7 +48,7 @@ function renderFormattedText(content: string) {
           return (
             <pre
               key={idx}
-              className="p-3 rounded-md bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs overflow-x-auto text-left"
+              className="p-3 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] font-mono text-xs overflow-x-auto text-left text-[var(--text)]"
             >
               <code>{code}</code>
             </pre>
@@ -36,13 +63,73 @@ function renderFormattedText(content: string) {
 export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   profile,
   subjects,
+  notes,
   decks,
   flashcards,
+  externalNewNoteSignal,
+  onUpgradeBilling,
+  onRequestDemo,
+  onActivateCode,
 }) => {
+  const hasPremium = isPremiumActive(profile);
+  const [sectionTab, setSectionTab] = useState<'notes' | 'decks' | 'studio'>('notes');
+
+  // Study Notes State
+  const [noteSearch, setNoteSearch] = useState('');
+  const [noteSubjectFilter, setNoteSubjectFilter] = useState('');
+  const [readingNote, setReadingNote] = useState<StudyNote | null>(null);
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [editingNote, setEditingNote] = useState<StudyNote | null>(null);
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteSubjectId, setNoteSubjectId] = useState('');
+  const [noteTagsInput, setNoteTagsInput] = useState('');
+  const [noteContent, setNoteContent] = useState('');
+
+  // Inline AI Note-to-Flashcards state
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<{
+    noteId: string;
+    keyTakeaway: string;
+    summaryPoints: string[];
+    cards: Array<{ front: string; back: string; tag?: string }>;
+  } | null>(null);
+  const [savingAiDeck, setSavingAiDeck] = useState(false);
+
+  // Course -> Flashcards Interactive Studio state
+  const [courseSourceMode, setCourseSourceMode] = useState<'paste' | 'file' | 'note'>('paste');
+  const [selectedSourceNoteId, setSelectedSourceNoteId] = useState('');
+  const [courseTitle, setCourseTitle] = useState('');
+  const [courseSubjectId, setCourseSubjectId] = useState('');
+  const [courseContent, setCourseContent] = useState('');
+  const [targetDeckChoice, setTargetDeckChoice] = useState<string>('__NEW__');
+  const [newDeckTitle, setNewDeckTitle] = useState('');
+  const [requestedCardCount, setRequestedCardCount] = useState(8);
+  const [alsoSaveAsNote, setAlsoSaveAsNote] = useState(false);
+  const [studioLoading, setStudioLoading] = useState(false);
+  const [studioError, setStudioError] = useState<string | null>(null);
+  const [studioSummary, setStudioSummary] = useState<{
+    keyTakeaway: string;
+    summaryPoints: string[];
+  } | null>(null);
+  const [draftCards, setDraftCards] = useState<
+    Array<{ localId: string; included: boolean; front: string; back: string; tag: string }>
+  >([]);
+  const [importingCards, setImportingCards] = useState(false);
+  const courseFileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  // Flashcards State
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
   const [reviewQueue, setReviewQueue] = useState<Flashcard[] | null>(null);
   const [reviewIdx, setReviewIdx] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
+  const [confirmResetDeckId, setConfirmResetDeckId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const notify = (msg: string) => {
+    setFeedback(msg);
+    setTimeout(() => setFeedback(null), 4000);
+  };
 
   // Deck Modal
   const [deckModalOpen, setDeckModalOpen] = useState(false);
@@ -57,11 +144,86 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   const [cardBack, setCardBack] = useState('');
   const [cardTag, setCardTag] = useState('');
 
+  useEffect(() => {
+    if (externalNewNoteSignal > 0) {
+      setSectionTab('notes');
+      openNoteModal();
+    }
+  }, [externalNewNoteSignal]);
+
   const subjectMap = useMemo(() => {
-    const m = new Map<string, string>();
-    subjects.forEach((s) => m.set(s.id, s.name));
+    const m = new Map<string, Subject>();
+    subjects.forEach((s) => m.set(s.id, s));
     return m;
   }, [subjects]);
+
+  const filteredNotes = useMemo(() => {
+    const q = noteSearch.trim().toLowerCase();
+    return notes.filter((n) => {
+      if (noteSubjectFilter && n.subjectId !== noteSubjectFilter) return false;
+      if (
+        q &&
+        !n.title.toLowerCase().includes(q) &&
+        !n.content.toLowerCase().includes(q) &&
+        !n.tags.some((t) => t.toLowerCase().includes(q))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [notes, noteSearch, noteSubjectFilter]);
+
+  const openNoteModal = (note?: StudyNote) => {
+    if (note) {
+      setEditingNote(note);
+      setNoteTitle(note.title);
+      setNoteSubjectId(note.subjectId || '');
+      setNoteTagsInput(note.tags.join(', '));
+      setNoteContent(note.content);
+    } else {
+      setEditingNote(null);
+      setNoteTitle('');
+      setNoteSubjectId(noteSubjectFilter || '');
+      setNoteTagsInput('');
+      setNoteContent('');
+    }
+    setNoteModalOpen(true);
+  };
+
+  const handleSaveNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteTitle.trim() || !noteContent.trim()) return;
+    const tags = noteTagsInput
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (editingNote) {
+      await dbService.updateStudyNote(profile.userId, editingNote.id, {
+        subjectId: noteSubjectId || null,
+        title: noteTitle,
+        content: noteContent,
+        tags,
+      });
+      if (readingNote?.id === editingNote.id) {
+        setReadingNote({
+          ...editingNote,
+          subjectId: noteSubjectId || null,
+          title: noteTitle,
+          content: noteContent,
+          tags,
+          updatedAt: Date.now(),
+        });
+      }
+    } else {
+      await dbService.createStudyNote(profile.userId, {
+        subjectId: noteSubjectId || null,
+        title: noteTitle,
+        content: noteContent,
+        tags,
+      });
+    }
+    setNoteModalOpen(false);
+  };
 
   const selectedDeck = useMemo(
     () => decks.find((d) => d.id === selectedDeckId) || null,
@@ -73,6 +235,219 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     [flashcards, selectedDeckId]
   );
 
+  const weakCards = useMemo(() => getWeakFlashcards(flashcards), [flashcards]);
+  const retentionStats = useMemo(() => {
+    if (flashcards.length === 0) return { avgEase: '2.50', masteryPct: 0 };
+    const avg = flashcards.reduce((acc, c) => acc + c.easeFactor, 0) / flashcards.length;
+    const mastered = flashcards.filter((c) => c.repetitions >= 3 && c.intervalDays >= 6).length;
+    return {
+      avgEase: avg.toFixed(2),
+      masteryPct: Math.round((mastered / flashcards.length) * 100),
+    };
+  }, [flashcards]);
+
+  const handleGenerateAiFromNote = async (note: StudyNote) => {
+    setAiError(null);
+    setAiLoading(true);
+    try {
+      const subjectName = note.subjectId ? subjectMap.get(note.subjectId)?.name || 'Général' : 'Général';
+      const res = await requestNoteToFlashcards({
+        title: note.title,
+        content: note.content,
+        subjectName,
+        maxCards: 8,
+      });
+      setAiResult({ noteId: note.id, ...res });
+      await dbService.incrementAiQuota(profile.userId, profile.aiQuotaUsed);
+    } catch (err: any) {
+      setAiError(err?.message || 'Impossible de générer la synthèse et les flashcards.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleSaveAiDeck = async () => {
+    if (!aiResult || !readingNote || aiResult.cards.length === 0) return;
+    setSavingAiDeck(true);
+    try {
+      const newDeckId = await dbService.createDeck(profile.userId, {
+        title: `IA · ${readingNote.title}`.slice(0, 120),
+        subjectId: readingNote.subjectId || null,
+        description: aiResult.keyTakeaway.slice(0, 240),
+      });
+      if (newDeckId) {
+        for (const c of aiResult.cards) {
+          await dbService.createFlashcard(profile.userId, {
+            deckId: newDeckId,
+            front: c.front,
+            back: c.back,
+            tag: c.tag || 'Synthèse IA',
+          });
+        }
+        setSectionTab('decks');
+        setSelectedDeckId(newDeckId);
+        setAiResult(null);
+      }
+    } catch (err: any) {
+      setAiError(err?.message || 'Erreur lors de la création du paquet.');
+    } finally {
+      setSavingAiDeck(false);
+    }
+  };
+
+  const handleOpenNoteInStudio = (note: StudyNote) => {
+    setCourseSourceMode('note');
+    setSelectedSourceNoteId(note.id);
+    setCourseTitle(note.title);
+    setCourseSubjectId(note.subjectId || '');
+    setCourseContent(note.content);
+    setNewDeckTitle(`Cours · ${note.title}`.slice(0, 100));
+    setStudioError(null);
+    setSectionTab('studio');
+  };
+
+  const handleCourseFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1024 * 1024) {
+      setStudioError('Fichier trop volumineux (limite 1 Mo).');
+      return;
+    }
+    try {
+      const text = await file.text();
+      setCourseContent(text);
+      if (!courseTitle.trim()) {
+        const cleanTitle = file.name.replace(/\.(txt|md|markdown)$/i, '').replace(/[_-]+/g, ' ');
+        setCourseTitle(cleanTitle);
+        setNewDeckTitle(`Cours · ${cleanTitle}`.slice(0, 100));
+      }
+      setStudioError(null);
+      notify(`Fichier « ${file.name} » chargé.`);
+    } catch {
+      setStudioError('Impossible de lire ce fichier texte.');
+    } finally {
+      if (courseFileInputRef.current) courseFileInputRef.current.value = '';
+    }
+  };
+
+  const handleSelectStudioNote = (noteId: string) => {
+    setSelectedSourceNoteId(noteId);
+    const found = notes.find((n) => n.id === noteId);
+    if (!found) return;
+    setCourseTitle(found.title);
+    setCourseSubjectId(found.subjectId || '');
+    setCourseContent(found.content);
+    if (!newDeckTitle.trim()) {
+      setNewDeckTitle(`Cours · ${found.title}`.slice(0, 100));
+    }
+  };
+
+  const handleGenerateCourseFlashcards = async () => {
+    if (courseContent.trim().length < 20) {
+      setStudioError('Collez ou importez un extrait de cours d’au moins 20 caractères.');
+      return;
+    }
+    setStudioError(null);
+    setStudioLoading(true);
+    try {
+      const subjectName = courseSubjectId
+        ? subjectMap.get(courseSubjectId)?.name || 'Général'
+        : 'Général';
+      const titleToUse = courseTitle.trim() || 'Cours importé';
+      const res = await requestNoteToFlashcards({
+        title: titleToUse,
+        content: courseContent,
+        subjectName,
+        maxCards: requestedCardCount,
+      });
+      setStudioSummary({
+        keyTakeaway: res.keyTakeaway,
+        summaryPoints: res.summaryPoints,
+      });
+      setDraftCards(
+        res.cards.map((c, idx) => ({
+          localId: `draft-${Date.now()}-${idx}`,
+          included: true,
+          front: String(c.front || '').trim(),
+          back: String(c.back || '').trim(),
+          tag: String(c.tag || subjectName || 'Cours').trim(),
+        }))
+      );
+      if (targetDeckChoice === '__NEW__' && !newDeckTitle.trim()) {
+        setNewDeckTitle(`Cours · ${titleToUse}`.slice(0, 100));
+      }
+      await dbService.incrementAiQuota(profile.userId, profile.aiQuotaUsed || 0);
+    } catch (err: any) {
+      setStudioError(
+        err?.message ||
+          'Impossible de générer les flashcards. Vérifiez votre clé API dans Paramètres > Intelligence Artificielle.'
+      );
+    } finally {
+      setStudioLoading(false);
+    }
+  };
+
+  const handleImportDraftCards = async () => {
+    const retained = draftCards.filter((c) => c.included && c.front.trim() && c.back.trim());
+    if (retained.length === 0) {
+      setStudioError('Sélectionnez au moins une carte valide à importer.');
+      return;
+    }
+    setImportingCards(true);
+    setStudioError(null);
+    try {
+      let destDeckId = targetDeckChoice;
+      if (targetDeckChoice === '__NEW__') {
+        const titleToCreate =
+          newDeckTitle.trim() || `Cours · ${courseTitle.trim() || 'Révision'}`.slice(0, 100);
+        const createdId = await dbService.createDeck(profile.userId, {
+          title: titleToCreate,
+          subjectId: courseSubjectId || null,
+          description: (studioSummary?.keyTakeaway || 'Généré depuis un cours').slice(0, 240),
+        });
+        if (!createdId) {
+          throw new Error('Impossible de créer le paquet cible.');
+        }
+        destDeckId = createdId;
+      }
+
+      for (const card of retained) {
+        await dbService.createFlashcard(profile.userId, {
+          deckId: destDeckId,
+          front: card.front.trim(),
+          back: card.back.trim(),
+          tag: card.tag.trim() || null,
+        });
+      }
+
+      if (alsoSaveAsNote && courseContent.trim()) {
+        const noteBodyParts = [
+          studioSummary?.keyTakeaway ? `À retenir : ${studioSummary.keyTakeaway}` : '',
+          studioSummary?.summaryPoints?.length
+            ? `Points clés :\n${studioSummary.summaryPoints.map((p) => `- ${p}`).join('\n')}`
+            : '',
+          `Cours source :\n${courseContent.trim().slice(0, 12000)}`,
+        ].filter(Boolean);
+        await dbService.createStudyNote(profile.userId, {
+          subjectId: courseSubjectId || null,
+          title: courseTitle.trim() || 'Fiche générée depuis un cours',
+          content: noteBodyParts.join('\n\n'),
+          tags: ['Cours IA'],
+        });
+      }
+
+      setDraftCards([]);
+      setStudioSummary(null);
+      setSectionTab('decks');
+      setSelectedDeckId(destDeckId);
+      notify(`${retained.length} flashcard(s) importée(s) dans le paquet.`);
+    } catch (err: any) {
+      setStudioError(err?.message || 'Erreur lors de l’import des flashcards.');
+    } finally {
+      setImportingCards(false);
+    }
+  };
+
   const startReview = (deckId: string) => {
     const now = Date.now();
     const cardsInDeck = flashcards.filter((c) => c.deckId === deckId);
@@ -83,6 +458,34 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     setReviewQueue(queue);
     setReviewIdx(0);
     setIsFlipped(false);
+  };
+
+  const startWeakReview = () => {
+    if (weakCards.length === 0) return;
+    setSelectedDeckId(null);
+    setReviewQueue(weakCards.slice(0, 25));
+    setReviewIdx(0);
+    setIsFlipped(false);
+  };
+
+  const handleExportDeckCsv = (deck: FlashcardDeck, cards: Flashcard[]) => {
+    const esc = (v: string) => `"${String(v || '').replace(/"/g, '""')}"`;
+    const rows = [
+      ['Recto', 'Verso', 'Etiquette', 'Repetitions', 'Intervalle_Jours', 'Facilite'].join(','),
+      ...cards.map((c) =>
+        [esc(c.front), esc(c.back), esc(c.tag || ''), c.repetitions, c.intervalDays, c.easeFactor.toFixed(2)].join(',')
+      ),
+    ];
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `flashcards-${deck.title.toLowerCase().replace(/[^a-z0-9]+/gi, '-').slice(0, 40)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    notify(`Paquet « ${deck.title} » exporté en CSV.`);
   };
 
   const handleGrade = async (grade: 1 | 2 | 3 | 4) => {
@@ -98,11 +501,20 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     }
   };
 
-  // Keyboard shortcuts during review mode
+  const handleResetDeck = async (deck: FlashcardDeck, cardsInDeck: Flashcard[]) => {
+    if (cardsInDeck.length === 0) return;
+    const count = await dbService.resetDeckProgress(profile.userId, deck, cardsInDeck);
+    setConfirmResetDeckId(null);
+    notify(`Progression SM-2 réinitialisée (${count} carte${count > 1 ? 's' : ''}).`);
+  };
+
   useEffect(() => {
     if (!reviewQueue) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
+      if (noteModalOpen || deckModalOpen || cardModalOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Space' || e.code === 'Enter') {
         e.preventDefault();
         setIsFlipped((prev) => !prev);
       } else if (isFlipped && ['1', '2', '3', '4'].includes(e.key)) {
@@ -112,7 +524,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [reviewQueue, reviewIdx, isFlipped]);
+  }, [reviewQueue, reviewIdx, isFlipped, noteModalOpen, deckModalOpen, cardModalOpen]);
 
   const handleSaveDeck = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,34 +590,34 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
           <button
             type="button"
             onClick={() => setReviewQueue(null)}
-            className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
           >
             <ArrowLeft size={14} /> Quitter la révision
           </button>
-          <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
+          <span className="font-mono tabular-nums text-xs text-[var(--text-muted)]">
             Carte {reviewIdx + 1} / {reviewQueue.length}
           </span>
         </div>
 
-        <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-          <div className="h-full bg-indigo-600 transition-all" style={{ width: `${progressPct}%` }} />
+        <div className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+          <div className="h-full bg-[var(--accent)] transition-all" style={{ width: `${progressPct}%` }} />
         </div>
 
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 min-h-[300px] flex flex-col justify-between space-y-6">
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-8 min-h-[300px] flex flex-col justify-between space-y-6">
           <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>{selectedDeck?.title}</span>
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>{selectedDeck?.title || 'Révision ciblée · Points faibles (SRS)'}</span>
               {currentCard.tag && <span>{currentCard.tag}</span>}
             </div>
 
-            <div className="text-base font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
+            <div className="text-base font-medium text-[var(--text)] leading-relaxed">
               {renderFormattedText(currentCard.front)}
             </div>
 
             {isFlipped && (
-              <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400">Réponse</p>
-                <div className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+              <div className="pt-6 border-t border-[var(--border)] space-y-2">
+                <p className="text-xs font-medium text-[var(--accent-ink)]">Réponse</p>
+                <div className="text-sm text-[var(--text)] leading-relaxed">
                   {renderFormattedText(currentCard.back)}
                 </div>
               </div>
@@ -213,17 +625,17 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
           </div>
 
           {!isFlipped ? (
-            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex justify-center">
+            <div className="pt-4 border-t border-[var(--border)] flex justify-center">
               <button
                 type="button"
                 onClick={() => setIsFlipped(true)}
-                className="px-6 py-2.5 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-2 cursor-pointer"
+                className="px-6 py-2.5 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-2 cursor-pointer"
               >
-                <RotateCw size={14} /> Afficher la réponse (Espace)
+                <RotateCw size={14} /> Afficher la réponse (Espace / Entrée)
               </button>
             </div>
           ) : (
-            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <button
                 type="button"
                 onClick={() => handleGrade(1)}
@@ -247,10 +659,10 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleGrade(3)}
-                className="p-3 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-left hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="p-3 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] text-left hover:bg-[var(--bg)] cursor-pointer"
               >
-                <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">3 · Bien</span>
-                <span className="block font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                <span className="block text-xs font-semibold text-[var(--text)]">3 · Bien</span>
+                <span className="block font-mono tabular-nums text-[11px] text-[var(--text-muted)] mt-0.5">
                   {preview3.intervalDays} j
                 </span>
               </button>
@@ -271,281 +683,1059 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     );
   }
 
-  // Deck detail view
-  if (selectedDeck) {
-    return (
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+  const now = Date.now();
+
+  return (
+    <div className="space-y-8">
+      {feedback && (
+        <div className="px-4 py-2.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+          <Check size={14} /> {feedback}
+        </div>
+      )}
+
+      {/* Editorial Header & Segmented Switch: Fiches de synthèse vs Flashcards SM-2 */}
+      <header className="pb-5 border-b border-[var(--border)] flex flex-wrap items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text)]">
+            Fiches & Révision SM-2
+          </h1>
+          <p className="text-xs text-[var(--text-muted)]">
+            Centralisez vos synthèses de cours et révisez par répétition espacée
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex flex-wrap items-center p-0.5 rounded-md bg-[var(--surface-muted)]">
             <button
               type="button"
-              onClick={() => setSelectedDeckId(null)}
-              className="p-2 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              onClick={() => {
+                setSectionTab('notes');
+                setSelectedDeckId(null);
+              }}
+              className={`px-3 py-1.5 rounded text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                sectionTab === 'notes'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text)] font-medium'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
             >
-              <ArrowLeft size={15} />
+              <FileText size={13} /> Fiches ({notes.length})
             </button>
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                {selectedDeck.title}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {selectedDeck.subjectId ? subjectMap.get(selectedDeck.subjectId) || 'Matière' : 'Général'} ·{' '}
-                <span className="font-mono tabular-nums">{deckCards.length}</span> carte{deckCards.length > 1 ? 's' : ''}
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => setSectionTab('decks')}
+              className={`px-3 py-1.5 rounded text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                sectionTab === 'decks'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text)] font-medium'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Layers size={13} /> Flashcards ({decks.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSectionTab('studio');
+                setSelectedDeckId(null);
+              }}
+              className={`px-3 py-1.5 rounded text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                sectionTab === 'studio'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text)] font-medium'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Sparkles size={13} className="text-[var(--accent)]" /> Cours → Flashcards (IA)
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            {deckCards.length > 0 && (
+          {sectionTab === 'notes' ? (
+            <button
+              type="button"
+              onClick={() => openNoteModal()}
+              className="px-3.5 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Plus size={14} /> Nouvelle fiche
+            </button>
+          ) : sectionTab === 'decks' && !selectedDeck ? (
+            <button
+              type="button"
+              onClick={() => setDeckModalOpen(true)}
+              className="px-3.5 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Plus size={14} /> Nouveau paquet
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {/* SECTION 1: Fiches de synthèse (studyNotes) */}
+      {sectionTab === 'notes' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                value={noteSearch}
+                onChange={(e) => setNoteSearch(e.target.value)}
+                placeholder="Rechercher dans vos fiches ou tags..."
+                className="w-full pl-9 pr-3 py-2 rounded-md border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+              />
+            </div>
+            <select
+              value={noteSubjectFilter}
+              onChange={(e) => setNoteSubjectFilter(e.target.value)}
+              className="px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+            >
+              <option value="">Toutes les matières</option>
+              {subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {filteredNotes.length === 0 ? (
+            <div className="p-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-center space-y-3">
+              <p className="text-sm font-medium text-[var(--text)]">
+                Aucune fiche de cours enregistrée.
+              </p>
+              <p className="text-xs text-[var(--text-muted)]">
+                Rédigez des fiches de synthèse claires avec définitions, théorèmes et extraits de code.
+              </p>
               <button
                 type="button"
-                onClick={() => startReview(selectedDeck.id)}
-                className="px-4 py-2 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                onClick={() => openNoteModal()}
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
               >
-                <Play size={14} /> Lancer une révision
+                Créer ma première fiche
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => openCardModal()}
-              className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus size={14} /> Ajouter une carte
-            </button>
-          </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className={`${readingNote ? 'lg:col-span-5' : 'lg:col-span-12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'} space-y-3`}>
+                {filteredNotes.map((note) => {
+                  const sub = note.subjectId ? subjectMap.get(note.subjectId) : null;
+                  const isActive = readingNote?.id === note.id;
+                  return (
+                    <div
+                      key={note.id}
+                      onClick={() => setReadingNote(note)}
+                      className={`p-5 rounded-lg border transition-colors cursor-pointer space-y-3 ${
+                        isActive
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                          : 'border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                          {sub ? sub.name : 'Général'} ·{' '}
+                          <span className="font-mono tabular-nums">
+                            {new Date(note.updatedAt).toLocaleDateString('fr-FR')}
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => openNoteModal(note)}
+                            aria-label="Modifier la fiche"
+                            className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              dbService.deleteStudyNote(profile.userId, note);
+                              if (readingNote?.id === note.id) setReadingNote(null);
+                            }}
+                            aria-label="Supprimer la fiche"
+                            className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <h3 className="font-display text-sm font-semibold text-[var(--text)]">
+                        {note.title}
+                      </h3>
+
+                      <p className="text-xs text-[var(--text-muted)] line-clamp-3 whitespace-pre-wrap">
+                        {note.content}
+                      </p>
+
+                      {note.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {note.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="px-2 py-0.5 rounded border border-[var(--border)] text-[11px] text-[var(--text-muted)]"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {readingNote && (
+                <article className="lg:col-span-7 p-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4 sticky top-20">
+                  <div className="flex items-start justify-between gap-4 border-b border-[var(--border)] pb-4">
+                    <div>
+                      <p className="text-xs text-[var(--text-muted)]">
+                        {readingNote.subjectId ? subjectMap.get(readingNote.subjectId)?.name || 'Cours' : 'Général'} ·
+                        Mise à jour le {new Date(readingNote.updatedAt).toLocaleDateString('fr-FR')} ·{' '}
+                        <span className="tabular-nums">
+                          {readingNote.content.trim().split(/\s+/).filter(Boolean).length} mots · ~
+                          {Math.max(1, Math.ceil(readingNote.content.trim().split(/\s+/).filter(Boolean).length / 180))} min de lecture
+                        </span>
+                      </p>
+                      <h3 className="font-display text-lg font-bold text-[var(--text)] mt-1">
+                        {readingNote.title}
+                      </h3>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleGenerateAiFromNote(readingNote)}
+                        disabled={aiLoading}
+                        className="px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {aiLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                        Synthèse & Flashcards IA
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenNoteInStudio(readingNote)}
+                        className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--border)] hover:bg-[var(--surface-muted)] text-[var(--text)] cursor-pointer"
+                      >
+                        Éditer dans Studio IA
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openNoteModal(readingNote)}
+                        className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--border)] hover:bg-[var(--surface-muted)] text-[var(--text)] cursor-pointer"
+                      >
+                        Modifier
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReadingNote(null);
+                          setAiResult(null);
+                          setAiError(null);
+                        }}
+                        aria-label="Fermer la lecture"
+                        className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-sm text-[var(--text)] leading-relaxed">
+                    {renderFormattedText(readingNote.content)}
+                  </div>
+
+                  {aiError && (
+                    <div className="p-3 rounded-md border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+                      <AlertCircle size={14} className="shrink-0" />
+                      <span>{aiError}</span>
+                    </div>
+                  )}
+
+                  {aiResult && aiResult.noteId === readingNote.id && (
+                    <div className="p-4 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-[var(--accent-ink)]">
+                            Synthèse IA & {aiResult.cards.length} flashcards générées
+                          </span>
+                          <PremiumBadge />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleSaveAiDeck}
+                          disabled={savingAiDeck || aiResult.cards.length === 0}
+                          className="px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white cursor-pointer"
+                        >
+                          {savingAiDeck ? 'Enregistrement…' : 'Enregistrer dans un nouveau paquet'}
+                        </button>
+                      </div>
+                      {aiResult.keyTakeaway && (
+                        <p className="text-xs font-medium text-[var(--text)]">
+                          À retenir : {aiResult.keyTakeaway}
+                        </p>
+                      )}
+                      {aiResult.summaryPoints.length > 0 && (
+                        <ul className="list-disc pl-4 space-y-1 text-xs text-[var(--text-muted)]">
+                          {aiResult.summaryPoints.map((pt, idx) => (
+                            <li key={idx}>{pt}</li>
+                          ))}
+                        </ul>
+                      )}
+                      <div className="space-y-1.5 pt-2 border-t border-[var(--accent-border)]">
+                        {aiResult.cards.slice(0, 4).map((c, idx) => (
+                          <div key={idx} className="p-2 rounded bg-[var(--surface)] border border-[var(--border)] text-xs">
+                            <p className="font-semibold text-[var(--text)]">{c.front}</p>
+                            <p className="text-[var(--text-muted)] mt-0.5">{c.back}</p>
+                          </div>
+                        ))}
+                        {aiResult.cards.length > 4 && (
+                          <p className="text-[11px] text-[var(--text-muted)] font-mono">
+                            + {aiResult.cards.length - 4} autres cartes incluses lors de l’enregistrement
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </article>
+              )}
+            </div>
+          )}
         </div>
+      )}
 
-        {deckCards.length === 0 ? (
-          <div className="p-10 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              Ce paquet ne contient encore aucune carte.
-            </p>
-            <button
-              type="button"
-              onClick={() => openCardModal()}
-              className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 text-white cursor-pointer"
-            >
-              Créer la première carte
-            </button>
-          </div>
-        ) : (
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800">
-            {deckCards.map((card) => (
-              <div key={card.id} className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-                <div className="md:col-span-5 text-xs font-medium text-slate-900 dark:text-slate-100">
-                  {card.front}
-                </div>
-                <div className="md:col-span-5 text-xs text-slate-600 dark:text-slate-300">
-                  {card.back}
-                </div>
-                <div className="md:col-span-2 flex items-center justify-end gap-2 text-xs">
-                  <span className="font-mono tabular-nums text-slate-400">
-                    {card.intervalDays}j
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => openCardModal(card)}
-                    className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                  >
-                    <Edit3 size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => dbService.deleteFlashcard(profile.userId, card.id)}
-                    className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
+      {/* SECTION 3: Cours -> Flashcards (IA) Interactive Studio */}
+      {sectionTab === 'studio' && (
+        <div className="space-y-6">
+          <section className="p-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border)] pb-4">
+              <div>
+                <h2 className="font-display text-base font-semibold text-[var(--text)]">
+                  Studio Cours → Flashcards (IA)
+                </h2>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Collez votre cours ou importez un fichier .txt / .md, générez des questions/réponses avec votre clé API active, puis modifiez ou triez les cartes avant l’import.
+                </p>
               </div>
-            ))}
-          </div>
-        )}
+              <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--surface-muted)]">
+                {([
+                  { id: 'paste', label: 'Coller / Écrire' },
+                  { id: 'file', label: 'Importer .txt / .md' },
+                  { id: 'note', label: 'Fiche existante' },
+                ] as const).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setCourseSourceMode(m.id)}
+                    className={`px-3 py-1.5 rounded text-xs cursor-pointer transition-colors ${
+                      courseSourceMode === m.id
+                        ? 'bg-[var(--bg-elevated)] text-[var(--text)] font-medium'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        {cardModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60" role="dialog" aria-modal="true">
-            <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <h3 className="font-display text-sm font-semibold">
-                  {editingCard ? 'Modifier la carte' : 'Nouvelle flashcard'}
-                </h3>
-                <button type="button" onClick={() => setCardModalOpen(false)} className="p-1 text-slate-400 cursor-pointer">
-                  <X size={16} />
+            {courseSourceMode === 'file' && (
+              <div className="p-4 rounded-md border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-[var(--text)]">
+                    Importer un cours au format texte (.txt ou .md)
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Le contenu est chargé localement dans l’éditeur ci-dessous (limite 1 Mo).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => courseFileInputRef.current?.click()}
+                  className="px-3.5 py-2 rounded-md text-xs font-semibold border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--bg-hover)] text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload size={13} /> Choisir un fichier
                 </button>
+                <input
+                  ref={courseFileInputRef}
+                  type="file"
+                  accept=".txt,.md,.markdown,text/plain,text/markdown"
+                  onChange={handleCourseFileUpload}
+                  className="hidden"
+                />
               </div>
-              <form onSubmit={handleSaveCard} className="p-5 space-y-4">
-                <div>
-                  <label className="block text-xs font-medium mb-1">Recto (Question ou concept)</label>
-                  <textarea
-                    rows={3}
-                    required
-                    value={cardFront}
-                    onChange={(e) => setCardFront(e.target.value)}
-                    placeholder="Ex. Quelle est la complexité moyenne du tri rapide ?"
-                    className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    Verso (Réponse — blocs ```code``` acceptés)
+            )}
+
+            {courseSourceMode === 'note' && (
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Sélectionner une fiche enregistrée
+                </label>
+                <select
+                  value={selectedSourceNoteId}
+                  onChange={(e) => handleSelectStudioNote(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)]"
+                >
+                  <option value="">Choisir une fiche…</option>
+                  {notes.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div className="md:col-span-5">
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Titre du cours
+                </label>
+                <input
+                  type="text"
+                  value={courseTitle}
+                  onChange={(e) => setCourseTitle(e.target.value)}
+                  placeholder="Ex. Chapitre 4 — Thermodynamique"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)]"
+                />
+              </div>
+              <div className="md:col-span-4">
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Matière
+                </label>
+                <select
+                  value={courseSubjectId}
+                  onChange={(e) => setCourseSubjectId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)]"
+                >
+                  <option value="">Général</option>
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-3">
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Nombre de cartes ({requestedCardCount})
+                </label>
+                <input
+                  type="number"
+                  min={3}
+                  max={20}
+                  value={requestedCardCount}
+                  onChange={(e) =>
+                    setRequestedCardCount(Math.max(3, Math.min(20, Number(e.target.value) || 8)))
+                  }
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] font-mono tabular-nums text-xs text-[var(--text)]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  Contenu du cours
+                </label>
+                <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
+                  {courseContent.trim().split(/\s+/).filter(Boolean).length} mots · {courseContent.length} car.
+                </span>
+              </div>
+              <textarea
+                rows={9}
+                value={courseContent}
+                onChange={(e) => setCourseContent(e.target.value)}
+                placeholder="Collez ici vos notes de cours, définitions, théorèmes, formules ou plan de chapitre..."
+                className="w-full px-3 py-2.5 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)] leading-relaxed"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end pt-1">
+              <div className="md:col-span-5">
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Paquet cible
+                </label>
+                <select
+                  value={targetDeckChoice}
+                  onChange={(e) => setTargetDeckChoice(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)]"
+                >
+                  <option value="__NEW__">+ Créer un nouveau paquet</option>
+                  {decks.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {targetDeckChoice === '__NEW__' && (
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Nom du nouveau paquet
                   </label>
-                  <textarea
-                    rows={4}
-                    required
-                    value={cardBack}
-                    onChange={(e) => setCardBack(e.target.value)}
-                    placeholder="Ex. O(n log n) en moyenne, O(n^2) au pire cas."
-                    className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Étiquette (optionnelle)</label>
                   <input
                     type="text"
-                    value={cardTag}
-                    onChange={(e) => setCardTag(e.target.value)}
-                    placeholder="Ex. Chapitre 2"
-                    className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    value={newDeckTitle}
+                    onChange={(e) => setNewDeckTitle(e.target.value)}
+                    placeholder={`Cours · ${courseTitle || 'Révision'}`}
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)]"
                   />
                 </div>
-                <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              )}
+              <div className={targetDeckChoice === '__NEW__' ? 'md:col-span-3' : 'md:col-span-7 flex justify-end'}>
+                <button
+                  type="button"
+                  onClick={handleGenerateCourseFlashcards}
+                  disabled={studioLoading || courseContent.trim().length < 20}
+                  className="w-full md:w-auto px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {studioLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                  {studioLoading ? 'Génération…' : 'Générer synthèse & cartes'}
+                </button>
+              </div>
+            </div>
+
+            {studioError && (
+              <div className="p-3 rounded-md border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+                <AlertCircle size={14} className="shrink-0" />
+                <span>{studioError}</span>
+              </div>
+            )}
+          </section>
+
+          {(studioSummary || draftCards.length > 0) && (
+            <section className="p-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border)] pb-4">
+                <div className="space-y-1">
+                  <h3 className="font-display text-base font-semibold text-[var(--text)]">
+                    Révision avant import ({draftCards.filter((c) => c.included).length} / {draftCards.length} retenues)
+                  </h3>
+                  {studioSummary?.keyTakeaway && (
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      À retenir : {studioSummary.keyTakeaway}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setCardModalOpen(false)}
-                    className="px-3.5 py-2 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                    onClick={() => {
+                      const allSelected = draftCards.every((c) => c.included);
+                      setDraftCards((prev) => prev.map((c) => ({ ...c, included: !allSelected })));
+                    }}
+                    className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text)] cursor-pointer"
                   >
-                    Annuler
+                    {draftCards.every((c) => c.included) ? 'Tout décocher' : 'Tout cocher'}
                   </button>
                   <button
-                    type="submit"
-                    className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                    type="button"
+                    onClick={() =>
+                      setDraftCards((prev) => [
+                        ...prev,
+                        {
+                          localId: `draft-manual-${Date.now()}`,
+                          included: true,
+                          front: '',
+                          back: '',
+                          tag: courseSubjectId ? subjectMap.get(courseSubjectId)?.name || 'Cours' : 'Cours',
+                        },
+                      ])
+                    }
+                    className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text)] inline-flex items-center gap-1 cursor-pointer"
                   >
-                    Enregistrer
+                    <Plus size={13} /> Ajouter une carte
                   </button>
                 </div>
-              </form>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
+              </div>
 
-  // Decks List View
-  const now = Date.now();
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-            Paquets de flashcards (Répétition espacée)
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Algorithme SM-2 synchronisé dans Firestore · 4 niveaux de restitution
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setDeckModalOpen(true)}
-          className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus size={14} /> Nouveau paquet
-        </button>
-      </div>
+              {studioSummary && studioSummary.summaryPoints.length > 0 && (
+                <ul className="list-disc pl-5 space-y-1 text-xs text-[var(--text-secondary)] pb-3 border-b border-[var(--border)]">
+                  {studioSummary.summaryPoints.map((pt, idx) => (
+                    <li key={idx}>{pt}</li>
+                  ))}
+                </ul>
+              )}
 
-      {decks.length === 0 ? (
-        <div className="p-12 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center space-y-3">
-          <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-            Aucun paquet de flashcards pour le moment.
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Créez un paquet relié à une matière pour démarrer vos révisions espacées.
-          </p>
-          <button
-            type="button"
-            onClick={() => setDeckModalOpen(true)}
-            className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 text-white cursor-pointer"
-          >
-            Créer un paquet
-          </button>
+              <div className="space-y-3">
+                {draftCards.map((card, idx) => (
+                  <div
+                    key={card.localId}
+                    className={`p-4 rounded-md border transition-colors space-y-3 ${
+                      card.included
+                        ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)]'
+                        : 'border-[var(--border)] bg-[var(--surface-muted)] opacity-60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={card.included}
+                          onChange={(e) =>
+                            setDraftCards((prev) =>
+                              prev.map((item) =>
+                                item.localId === card.localId
+                                  ? { ...item, included: e.target.checked }
+                                  : item
+                              )
+                            )
+                          }
+                          className="rounded accent-[var(--accent)]"
+                        />
+                        <span className="font-mono tabular-nums">Carte #{idx + 1}</span>
+                      </label>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={card.tag}
+                          onChange={(e) =>
+                            setDraftCards((prev) =>
+                              prev.map((item) =>
+                                item.localId === card.localId ? { ...item, tag: e.target.value } : item
+                              )
+                            )
+                          }
+                          placeholder="Étiquette"
+                          className="w-32 px-2 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-[11px] text-[var(--text)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftCards((prev) => prev.filter((item) => item.localId !== card.localId))
+                          }
+                          aria-label="Supprimer cette carte générée"
+                          className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">Recto</label>
+                        <textarea
+                          rows={2}
+                          value={card.front}
+                          onChange={(e) =>
+                            setDraftCards((prev) =>
+                              prev.map((item) =>
+                                item.localId === card.localId ? { ...item, front: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">Verso</label>
+                        <textarea
+                          rows={2}
+                          value={card.back}
+                          onChange={(e) =>
+                            setDraftCards((prev) =>
+                              prev.map((item) =>
+                                item.localId === card.localId ? { ...item, back: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alsoSaveAsNote}
+                    onChange={(e) => setAlsoSaveAsNote(e.target.checked)}
+                    className="rounded accent-[var(--accent)]"
+                  />
+                  Enregistrer aussi la synthèse comme fiche de cours
+                </label>
+                <button
+                  type="button"
+                  onClick={handleImportDraftCards}
+                  disabled={importingCards || draftCards.filter((c) => c.included).length === 0}
+                  className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {importingCards ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                  Importer {draftCards.filter((c) => c.included).length} carte(s) dans le paquet
+                </button>
+              </div>
+            </section>
+          )}
         </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {decks.map((deck) => {
-            const cards = flashcards.filter((c) => c.deckId === deck.id);
-            const newCount = cards.filter((c) => c.repetitions === 0).length;
-            const dueCount = cards.filter((c) => c.nextReviewAt <= now).length;
-            const masteredCount = cards.filter((c) => c.repetitions >= 3 && c.intervalDays >= 6).length;
-            return (
-              <div
-                key={deck.id}
-                className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between space-y-4"
+      )}
+
+      {/* SECTION 2: Flashcards SM-2 */}
+      {sectionTab === 'decks' && selectedDeck && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSelectedDeckId(null)}
+                className="p-2 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:bg-[var(--surface-muted)] cursor-pointer"
               >
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {deck.subjectId ? subjectMap.get(deck.subjectId) || 'Matière' : 'Général'}
-                    </p>
+                <ArrowLeft size={15} />
+              </button>
+              <div>
+                <h2 className="font-display text-lg font-bold text-[var(--text)]">
+                  {selectedDeck.title}
+                </h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  {selectedDeck.subjectId ? subjectMap.get(selectedDeck.subjectId)?.name || 'Matière' : 'Général'} ·{' '}
+                  <span className="font-mono tabular-nums">{deckCards.length}</span> carte
+                  {deckCards.length > 1 ? 's' : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {deckCards.length > 0 && (
+                <>
+                  {confirmResetDeckId === selectedDeck.id ? (
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => handleResetDeck(selectedDeck, deckCards)}
+                        className="font-semibold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+                      >
+                        Confirmer réinitialisation
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetDeckId(null)}
+                        className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        Annuler
+                      </button>
+                    </div>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => dbService.deleteDeck(profile.userId, deck)}
-                      aria-label="Supprimer le paquet"
-                      className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                      onClick={() => setConfirmResetDeckId(selectedDeck.id)}
+                      className="px-3.5 py-2 rounded-md text-xs font-medium border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-[var(--text-muted)] hover:text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw size={13} /> Réinitialiser
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleExportDeckCsv(selectedDeck, deckCards)}
+                    className="px-3.5 py-2 rounded-md text-xs font-medium border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download size={13} /> Exporter CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => startReview(selectedDeck.id)}
+                    className="px-4 py-2 rounded-md text-xs font-semibold border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Play size={14} /> Lancer une révision
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => openCardModal()}
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus size={14} /> Ajouter une carte
+              </button>
+            </div>
+          </div>
+
+          {deckCards.length === 0 ? (
+            <div className="p-10 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-center space-y-3">
+              <p className="text-sm font-medium text-[var(--text)]">
+                Ce paquet ne contient encore aucune carte.
+              </p>
+              <button
+                type="button"
+                onClick={() => openCardModal()}
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
+              >
+                Créer la première carte
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
+              {deckCards.map((card) => (
+                <div key={card.id} className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                  <div className="md:col-span-5 text-xs font-medium text-[var(--text)]">
+                    {card.front}
+                  </div>
+                  <div className="md:col-span-5 text-xs text-[var(--text-muted)]">{card.back}</div>
+                  <div className="md:col-span-2 flex items-center justify-end gap-2 text-xs">
+                    <span className="font-mono tabular-nums text-[var(--text-muted)]">{card.intervalDays}j</span>
+                    <button
+                      type="button"
+                      onClick={() => openCardModal(card)}
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                    >
+                      <Edit3 size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dbService.deleteFlashcard(profile.userId, card.id)}
+                      className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
                     >
                       <Trash2 size={13} />
                     </button>
                   </div>
-                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                    {deck.title}
-                  </h3>
-                  {deck.description && (
-                    <p className="text-xs text-slate-600 dark:text-slate-400">{deck.description}</p>
-                  )}
-                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs font-mono tabular-nums">
-                    <div>
-                      <span className="block text-[11px] text-slate-500 font-sans">Nouvelles</span>
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">{newCount}</span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-slate-500 font-sans">À réviser</span>
-                      <span className="font-semibold text-indigo-600 dark:text-indigo-400">{dueCount}</span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-slate-500 font-sans">Maîtrisées</span>
-                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">{masteredCount}</span>
-                    </div>
-                  </div>
                 </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={cards.length === 0}
-                    onClick={() => startReview(deck.id)}
-                    className="flex-1 py-2 px-3 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Play size={13} /> Réviser
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedDeckId(deck.id)}
-                    className="py-2 px-3 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Cartes ({cards.length})
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+              ))}
+            </div>
+          )}
         </div>
       )}
 
+      {sectionTab === 'decks' && !selectedDeck && (
+        <div className="space-y-5">
+          {/* Weak Cards Targeted SRS Review & Retention Bar */}
+          {flashcards.length > 0 && (
+              <div className="p-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Target size={15} className="text-[var(--accent)]" />
+                    <h3 className="font-display text-sm font-semibold text-[var(--text)]">
+                      Révision ciblée · Points faibles SRS
+                    </h3>
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)] font-mono tabular-nums">
+                    {weakCards.length} carte(s) fragiles ou dues · Facilité moyenne {retentionStats.avgEase} · Taux de rétention {retentionStats.masteryPct}%
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={weakCards.length === 0}
+                  onClick={startWeakReview}
+                  className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Play size={13} /> Réviser mes points faibles ({Math.min(25, weakCards.length)})
+                </button>
+              </div>
+          )}
+
+          {decks.length === 0 ? (
+            <div className="p-12 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-center space-y-3">
+              <p className="text-sm font-medium text-[var(--text)]">
+                Aucun paquet de flashcards pour le moment.
+              </p>
+              <p className="text-xs text-[var(--text-muted)]">
+                Créez un paquet relié à une matière pour démarrer vos révisions espacées SM-2.
+              </p>
+              <button
+                type="button"
+                onClick={() => setDeckModalOpen(true)}
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
+              >
+                Créer un paquet
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {decks.map((deck) => {
+                const cards = flashcards.filter((c) => c.deckId === deck.id);
+                const newCount = cards.filter((c) => c.repetitions === 0).length;
+                const dueCount = cards.filter((c) => c.nextReviewAt <= now).length;
+                const masteredCount = cards.filter((c) => c.repetitions >= 3 && c.intervalDays >= 6).length;
+                return (
+                  <div
+                    key={deck.id}
+                    className="p-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] flex flex-col justify-between space-y-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs text-[var(--text-muted)]">
+                          {deck.subjectId ? subjectMap.get(deck.subjectId)?.name || 'Matière' : 'Général'}
+                        </p>
+                        <div className="flex items-center gap-1">
+                          {cards.length > 0 && (
+                            confirmResetDeckId === deck.id ? (
+                              <div className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetDeck(deck, cards)}
+                                  className="font-semibold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+                                >
+                                  Réinitialiser ?
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmResetDeckId(null)}
+                                  className="text-[var(--text-muted)] cursor-pointer"
+                                >
+                                  Non
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmResetDeckId(deck.id)}
+                                title="Réinitialiser la progression SM-2"
+                                aria-label="Réinitialiser la progression"
+                                className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                              >
+                                <RotateCcw size={13} />
+                              </button>
+                            )
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => dbService.deleteDeck(profile.userId, deck)}
+                            aria-label="Supprimer le paquet"
+                            className="p-1 text-[var(--text-muted)] hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                      <h3 className="font-display text-base font-semibold text-[var(--text)]">
+                        {deck.title}
+                      </h3>
+                      {deck.description && (
+                        <p className="text-xs text-[var(--text-muted)]">{deck.description}</p>
+                      )}
+                      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[var(--border)] text-xs font-mono tabular-nums">
+                        <div>
+                          <span className="block text-[11px] text-[var(--text-muted)] font-sans">Nouvelles</span>
+                          <span className="font-semibold text-[var(--text)]">{newCount}</span>
+                        </div>
+                        <div>
+                          <span className="block text-[11px] text-[var(--text-muted)] font-sans">À réviser</span>
+                          <span className="font-semibold text-[var(--accent-ink)]">{dueCount}</span>
+                        </div>
+                        <div>
+                          <span className="block text-[11px] text-[var(--text-muted)] font-sans">Maîtrisées</span>
+                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">{masteredCount}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={cards.length === 0}
+                        onClick={() => startReview(deck.id)}
+                        className="flex-1 py-2 px-3 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Play size={13} /> Réviser
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDeckId(deck.id)}
+                        className="py-2 px-3 rounded-md text-xs font-medium border border-[var(--border)] hover:bg-[var(--surface-muted)] text-[var(--text)] cursor-pointer"
+                      >
+                        Cartes ({cards.length})
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Study Note Modal */}
+      {noteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" role="dialog" aria-modal="true">
+          <div className="w-full max-w-2xl bg-[var(--surface)] border border-[var(--border)] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+              <h3 className="font-display text-sm font-semibold text-[var(--text)]">
+                {editingNote ? 'Modifier la fiche de cours' : 'Nouvelle fiche de cours'}
+              </h3>
+              <button type="button" onClick={() => setNoteModalOpen(false)} className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveNote} className="p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Titre de la fiche</label>
+                  <input
+                    type="text"
+                    required
+                    value={noteTitle}
+                    onChange={(e) => setNoteTitle(e.target.value)}
+                    placeholder="Ex. Chapitre 3 — Théorèmes de convergence"
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-sm text-[var(--text)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Matière</label>
+                  <select
+                    value={noteSubjectId}
+                    onChange={(e) => setNoteSubjectId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                  >
+                    <option value="">Général (sans matière)</option>
+                    {subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1">Étiquettes (séparées par des virgules)</label>
+                <input
+                  type="text"
+                  value={noteTagsInput}
+                  onChange={(e) => setNoteTagsInput(e.target.value)}
+                  placeholder="Ex. Analyse, Partiel, Formules"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Contenu structuré (blocs ```code``` pris en charge)
+                </label>
+                <textarea
+                  rows={8}
+                  required
+                  value={noteContent}
+                  onChange={(e) => setNoteContent(e.target.value)}
+                  placeholder="Rédigez vos définitions, démonstrations, plans de dissertation ou exemples clés..."
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)] leading-relaxed"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+                <button
+                  type="button"
+                  onClick={() => setNoteModalOpen(false)}
+                  className="px-3.5 py-2 rounded-md text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
+                >
+                  Enregistrer la fiche
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Deck Modal */}
       {deckModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60" role="dialog" aria-modal="true">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="font-display text-sm font-semibold">Nouveau paquet de flashcards</h3>
-              <button type="button" onClick={() => setDeckModalOpen(false)} className="p-1 text-slate-400 cursor-pointer">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md bg-[var(--surface)] border border-[var(--border)] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+              <h3 className="font-display text-sm font-semibold text-[var(--text)]">Nouveau paquet de flashcards</h3>
+              <button type="button" onClick={() => setDeckModalOpen(false)} className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer">
                 <X size={16} />
               </button>
             </div>
@@ -558,7 +1748,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                   value={deckTitle}
                   onChange={(e) => setDeckTitle(e.target.value)}
                   placeholder="Ex. Théorèmes d’algèbre linéaire"
-                  className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-sm text-[var(--text)]"
                 />
               </div>
               <div>
@@ -566,7 +1756,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                 <select
                   value={deckSubjectId}
                   onChange={(e) => setDeckSubjectId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
                 >
                   <option value="">Général</option>
                   {subjects.map((s) => (
@@ -583,22 +1773,89 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                   value={deckDesc}
                   onChange={(e) => setDeckDesc(e.target.value)}
                   placeholder="Chapitres couverts"
-                  className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
                 />
               </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
                 <button
                   type="button"
                   onClick={() => setDeckModalOpen(false)}
-                  className="px-3.5 py-2 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                  className="px-3.5 py-2 rounded-md text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                  className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
                 >
                   Créer
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Card Modal */}
+      {cardModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" role="dialog" aria-modal="true">
+          <div className="w-full max-w-lg bg-[var(--surface)] border border-[var(--border)] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+              <h3 className="font-display text-sm font-semibold text-[var(--text)]">
+                {editingCard ? 'Modifier la carte' : 'Nouvelle flashcard'}
+              </h3>
+              <button type="button" onClick={() => setCardModalOpen(false)} className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCard} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium mb-1">Recto (Question ou concept)</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={cardFront}
+                  onChange={(e) => setCardFront(e.target.value)}
+                  placeholder="Ex. Quelle est la complexité moyenne du tri rapide ?"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Verso (Réponse — blocs ```code``` acceptés)
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={cardBack}
+                  onChange={(e) => setCardBack(e.target.value)}
+                  placeholder="Ex. O(n log n) en moyenne, O(n^2) au pire cas."
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Étiquette (optionnelle)</label>
+                <input
+                  type="text"
+                  value={cardTag}
+                  onChange={(e) => setCardTag(e.target.value)}
+                  placeholder="Ex. Chapitre 2"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text)]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+                <button
+                  type="button"
+                  onClick={() => setCardModalOpen(false)}
+                  className="px-3.5 py-2 rounded-md text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white cursor-pointer"
+                >
+                  Enregistrer
                 </button>
               </div>
             </form>

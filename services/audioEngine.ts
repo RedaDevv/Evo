@@ -35,8 +35,8 @@ class FocusAudioEngine {
     this.setVolume(volume);
     this.activeKind = kind;
 
-    if (kind === 'whitenoise' || kind === 'rain') {
-      const bufferSize = this.ctx.sampleRate * 2;
+    if (kind === 'whitenoise' || kind === 'rain' || kind === 'cafe') {
+      const bufferSize = this.ctx.sampleRate * 3;
       const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
       const data = buffer.getChannelData(0);
 
@@ -44,7 +44,7 @@ class FocusAudioEngine {
         for (let i = 0; i < bufferSize; i++) {
           data[i] = (Math.random() * 2 - 1) * 0.28;
         }
-      } else {
+      } else if (kind === 'rain') {
         // Pink-filtered rain noise
         let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
         for (let i = 0; i < bufferSize; i++) {
@@ -58,6 +58,15 @@ class FocusAudioEngine {
           data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.06;
           b6 = white * 0.115926;
         }
+      } else {
+        // Warm low-murmur cafe room ambience (soft brown noise with gentle slow modulation)
+        let lastOut = 0;
+        for (let i = 0; i < bufferSize; i++) {
+          const white = Math.random() * 2 - 1;
+          lastOut = (lastOut + 0.025 * white) / 1.025;
+          const mod = 0.78 + 0.22 * Math.sin((i / this.ctx.sampleRate) * Math.PI * 0.55);
+          data[i] = lastOut * 1.65 * mod;
+        }
       }
 
       const source = this.ctx.createBufferSource();
@@ -65,8 +74,11 @@ class FocusAudioEngine {
       source.loop = true;
 
       const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = kind === 'rain' ? 1100 : 3200;
+      filter.type = kind === 'cafe' ? 'bandpass' : 'lowpass';
+      filter.frequency.value = kind === 'rain' ? 1100 : kind === 'cafe' ? 420 : 3200;
+      if (kind === 'cafe') {
+        filter.Q.value = 0.7;
+      }
 
       source.connect(filter);
       filter.connect(this.masterGain);

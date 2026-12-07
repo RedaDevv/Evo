@@ -5,44 +5,51 @@ import {
   RotateCcw,
   CheckCircle2,
   Volume2,
-  Music,
-  ExternalLink,
   Plus,
   ArrowRight,
+  FileText,
+  CalendarClock,
 } from 'lucide-react';
 import {
   AmbientSoundKind,
   Flashcard,
+  GradeEntry,
   LeaderboardEntry,
   Profile,
+  StudyNote,
   StudySession,
   StudySessionMode,
   StudyTask,
   Subject,
+  ThemePreference,
   WorkspaceView,
 } from '../types';
 import { dbService } from '../services/database';
 import { focusAudioEngine } from '../services/audioEngine';
-import { getValidAccessToken, redirectToSpotifyAuth } from '../spotify';
+import { isPremiumActive, mergeCustomization } from '../services/planFeatures';
+import { PremiumBadge } from './PremiumGate';
+import { SpotifyFocusBlock } from './Focus/SpotifyFocusBlock';
+import { MusicPlayerPanel } from './Focus/MusicPlayerPanel';
+import { useMusicPlayer } from './Focus/MusicPlayerContext';
 
 interface DashboardViewProps {
   profile: Profile;
+  theme?: ThemePreference;
   subjects: Subject[];
+  grades: GradeEntry[];
   tasks: StudyTask[];
+  notes: StudyNote[];
   flashcards: Flashcard[];
   sessions: StudySession[];
   leaderboard: LeaderboardEntry[];
   externalStartTrigger: number;
   onNavigate: (view: WorkspaceView) => void;
+  onOpenNewGrade: () => void;
   onOpenNewTask: () => void;
+  onOpenNewNote: () => void;
 }
 
-interface SpotifyPlaylistItem {
-  id: string;
-  name: string;
-  tracksCount: number;
-  url: string;
-}
+type LocalTimerMode = StudySessionMode | 'STOPWATCH';
 
 function formatDuration(minutes: number): string {
   const h = Math.floor(minutes / 60);
@@ -51,38 +58,97 @@ function formatDuration(minutes: number): string {
   return `${h}h ${String(m).padStart(2, '0')}m`;
 }
 
+function formatTimerClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
+function computeDueLabel(dueDate: string | null): { text: string; urgent: boolean } | null {
+  if (!dueDate) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const target = new Date(`${dueDate}T00:00:00`);
+  const diffDays = Math.round((target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
+  if (diffDays < 0) return { text: `En retard (${Math.abs(diffDays)} j)`, urgent: true };
+  if (diffDays === 0) return { text: 'Aujourd’hui', urgent: true };
+  if (diffDays === 1) return { text: 'Demain', urgent: true };
+  if (diffDays <= 7) return { text: `Dans ${diffDays} j`, urgent: true };
+  return { text: dueDate, urgent: false };
+}
+
+const TASK_TYPE_LABELS: Record<StudyTask['type'], string> = {
+  HOMEWORK: 'Devoir',
+  EXAM: 'Examen / DS',
+  REVISION: 'Révision',
+  PROJECT: 'Projet',
+};
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   profile,
+  theme = 'light',
   subjects,
+  grades,
   tasks,
+  notes,
   flashcards,
   sessions,
   leaderboard,
   externalStartTrigger,
   onNavigate,
+  onOpenNewGrade,
   onOpenNewTask,
+  onOpenNewNote,
 }) => {
-  // Focus Timer State
-  const [presetMode, setPresetMode] = useState<StudySessionMode>('POMODORO');
+  const hasPremium = isPremiumActive(profile);
+  const custom = useMemo(() => mergeCustomization(profile.customization), [profile.customization]);
+
+  // Autonomous Focus Timer + Stopwatch State
+  const [presetMode, setPresetMode] = useState<LocalTimerMode>('POMODORO');
+  const [selectedPresetIdx, setSelectedPresetIdx] = useState<number>(0);
   const [customMinutes, setCustomMinutes] = useState(40);
   const [phase, setPhase] = useState<'work' | 'break'>('work');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
+  const [chapterLabel, setChapterLabel] = useState<string>('');
   const [secondsLeft, setSecondsLeft] = useState(25 * 60);
+  const [stopwatchSeconds, setStopwatchSeconds] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
   const sessionStartRef = useRef<number | null>(null);
   const [timerFeedback, setTimerFeedback] = useState<string | null>(null);
+  const [completedCycles, setCompletedCycles] = useState(0);
+  const [autoCycle, setAutoCycle] = useState(false);
 
-  // Audio & Spotify State
+  const musicPlayer = useMusicPlayer();
+
+  // Built-in Web Audio Ambient Sound State
   const [ambientKind, setAmbientKind] = useState<AmbientSoundKind>('none');
   const [volume, setVolume] = useState(0.45);
-  const [spotifyConnected, setSpotifyConnected] = useState(false);
-  const [spotifyPlaylists, setSpotifyPlaylists] = useState<SpotifyPlaylistItem[]>([]);
-  const [spotifyError, setSpotifyError] = useState<string | null>(null);
 
-  const workMinutes = presetMode === 'POMODORO' ? 25 : presetMode === 'DEEP_50' ? 50 : Math.max(5, Math.min(180, customMinutes));
-  const breakMinutes = presetMode === 'POMODORO' ? 5 : presetMode === 'DEEP_50' ? 10 : 5;
+  const activeFocusPreset = hasPremium ? custom.focusPresets[selectedPresetIdx] : null;
+  const workMinutes =
+    presetMode === 'CUSTOM'
+      ? Math.max(5, Math.min(180, customMinutes))
+      : presetMode === 'STOPWATCH'
+      ? 25
+      : activeFocusPreset
+      ? activeFocusPreset.workMinutes
+      : presetMode === 'POMODORO'
+      ? 25
+      : 50;
+  const breakMinutes =
+    presetMode === 'CUSTOM' || presetMode === 'STOPWATCH'
+      ? 5
+      : activeFocusPreset
+      ? activeFocusPreset.breakMinutes
+      : presetMode === 'POMODORO'
+      ? 5
+      : 10;
 
-  // Trigger start from Ctrl+K Command Palette
   useEffect(() => {
     if (externalStartTrigger > 0) {
       if (!sessionStartRef.current) sessionStartRef.current = Date.now();
@@ -90,52 +156,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   }, [externalStartTrigger]);
 
-  // Cleanup audio on unmount
   useEffect(() => {
     return () => {
       focusAudioEngine.stop();
     };
   }, []);
 
-  // Load Spotify connection status if tokens exist in Firestore
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const token = await getValidAccessToken(profile.userId);
-        if (!active || !token) return;
-        setSpotifyConnected(true);
-        const res = await fetch('https://api.spotify.com/v1/me/playlists?limit=6', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.ok && active) {
-          const data = await res.json();
-          const list = Array.isArray(data.items)
-            ? data.items.map((item: any) => ({
-                id: item.id,
-                name: item.name,
-                tracksCount: item.tracks?.total || 0,
-                url: item.external_urls?.spotify || 'https://open.spotify.com',
-              }))
-            : [];
-          setSpotifyPlaylists(list);
-        }
-      } catch {
-        if (active) setSpotifyConnected(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [profile.userId]);
-
-  const handleModeChange = (mode: StudySessionMode) => {
+  const handleModeChange = (mode: LocalTimerMode) => {
     setIsRunning(false);
     sessionStartRef.current = null;
     setPresetMode(mode);
     setPhase('work');
-    const mins = mode === 'POMODORO' ? 25 : mode === 'DEEP_50' ? 50 : customMinutes;
-    setSecondsLeft(mins * 60);
+    setStopwatchSeconds(0);
+    if (mode !== 'STOPWATCH') {
+      const mins = mode === 'POMODORO' ? 25 : mode === 'DEEP_50' ? 50 : customMinutes;
+      setSecondsLeft(mins * 60);
+    }
   };
 
   const handleCustomMinutesChange = (val: number) => {
@@ -146,20 +182,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
+  const handleSelectCustomPreset = (idx: number) => {
+    const preset = custom.focusPresets[idx];
+    if (!preset) return;
+    setIsRunning(false);
+    sessionStartRef.current = null;
+    setStopwatchSeconds(0);
+    setSelectedPresetIdx(idx);
+    setPresetMode(idx === 1 ? 'DEEP_50' : 'POMODORO');
+    setPhase('work');
+    setSecondsLeft(preset.workMinutes * 60);
+  };
+
   const completeWorkSession = async (elapsedMinutes: number) => {
-    const duration = Math.max(1, Math.round(elapsedMinutes));
+    const duration = Math.max(1, Math.min(600, Math.round(elapsedMinutes)));
     const startedAt = sessionStartRef.current || Date.now() - duration * 60 * 1000;
     const endedAt = Date.now();
     sessionStartRef.current = null;
+    musicPlayer.handleFocusWorkCompleted();
+    setCompletedCycles((c) => c + 1);
+    const firestoreMode: StudySessionMode = presetMode === 'STOPWATCH' ? 'CUSTOM' : presetMode;
     try {
       const xp = await dbService.recordStudySession(profile, {
         subjectId: selectedSubjectId || null,
+        chapterLabel: hasPremium && chapterLabel.trim() ? chapterLabel.trim() : null,
         durationMinutes: duration,
-        mode: presetMode,
+        mode: firestoreMode,
         startedAt,
         endedAt,
       });
       setTimerFeedback(`Session enregistrée (${duration} min · +${xp} XP).`);
+      setChapterLabel('');
       setTimeout(() => setTimerFeedback(null), 5000);
     } catch (err: any) {
       setTimerFeedback(err?.message || 'Erreur lors de la sauvegarde de la session.');
@@ -169,27 +222,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   useEffect(() => {
     if (!isRunning) return;
     const id = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          if (phase === 'work') {
-            completeWorkSession(workMinutes);
-            setPhase('break');
-            return breakMinutes * 60;
-          } else {
-            setIsRunning(false);
-            setPhase('work');
-            return workMinutes * 60;
-          }
-        }
-        return prev - 1;
-      });
+      if (presetMode === 'STOPWATCH') {
+        setStopwatchSeconds((prev) => Math.min(36000, prev + 1));
+        return;
+      }
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isRunning, phase, workMinutes, breakMinutes]);
+  }, [isRunning, presetMode]);
+
+  useEffect(() => {
+    if (!isRunning || presetMode === 'STOPWATCH' || secondsLeft > 0) return;
+    if (phase === 'work') {
+      completeWorkSession(workMinutes);
+      setPhase('break');
+      setSecondsLeft(breakMinutes * 60);
+    } else {
+      if (autoCycle) {
+        sessionStartRef.current = Date.now();
+      } else {
+        setIsRunning(false);
+      }
+      setPhase('work');
+      setSecondsLeft(workMinutes * 60);
+    }
+  }, [isRunning, presetMode, secondsLeft, phase, workMinutes, breakMinutes, autoCycle]);
 
   const handleToggleRun = () => {
     if (!isRunning) {
-      if (!sessionStartRef.current && phase === 'work') {
+      if (!sessionStartRef.current && (phase === 'work' || presetMode === 'STOPWATCH')) {
         sessionStartRef.current = Date.now();
       }
       setIsRunning(true);
@@ -202,10 +263,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setIsRunning(false);
     sessionStartRef.current = null;
     setPhase('work');
+    setStopwatchSeconds(0);
     setSecondsLeft(workMinutes * 60);
   };
 
   const handleFinishEarly = async () => {
+    if (presetMode === 'STOPWATCH') {
+      if (stopwatchSeconds <= 0) return;
+      const elapsedMin = Math.max(1, Math.round(stopwatchSeconds / 60));
+      setIsRunning(false);
+      await completeWorkSession(elapsedMin);
+      setStopwatchSeconds(0);
+      return;
+    }
     if (phase !== 'work') return;
     const elapsedSec = workMinutes * 60 - secondsLeft;
     const elapsedMin = Math.max(1, Math.round(elapsedSec / 60));
@@ -225,23 +295,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     focusAudioEngine.setVolume(v);
   };
 
-  const handleConnectSpotify = async () => {
-    setSpotifyError(null);
-    try {
-      await redirectToSpotifyAuth();
-    } catch (err: any) {
-      setSpotifyError(err?.message || 'Impossible d’ouvrir la connexion Spotify.');
-    }
-  };
+  // Global weighted average (/20)
+  const generalAverage = useMemo(() => {
+    if (grades.length === 0) return null;
+    const subjectMap = new Map(subjects.map((s) => [s.id, s]));
+    const bySub = new Map<string, { wSum: number; wTotal: number }>();
+    grades.forEach((g) => {
+      const val20 = g.maxScore > 0 ? (g.score / g.maxScore) * 20 : 0;
+      const w = g.coefficient || 1;
+      const prev = bySub.get(g.subjectId) || { wSum: 0, wTotal: 0 };
+      prev.wSum += val20 * w;
+      prev.wTotal += w;
+      bySub.set(g.subjectId, prev);
+    });
+    let totalWeighted = 0;
+    let totalSubCoeff = 0;
+    bySub.forEach((acc, subId) => {
+      if (acc.wTotal <= 0) return;
+      const subAvg = acc.wSum / acc.wTotal;
+      const subCoeff = subjectMap.get(subId)?.coefficient || 1;
+      totalWeighted += subAvg * subCoeff;
+      totalSubCoeff += subCoeff;
+    });
+    return totalSubCoeff > 0 ? totalWeighted / totalSubCoeff : null;
+  }, [grades, subjects]);
 
-  // Computed Real KPIs
   const todayMinutes = useMemo(() => {
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
     const ts = startOfDay.getTime();
-    return sessions
-      .filter((s) => s.startedAt >= ts)
-      .reduce((acc, s) => acc + s.durationMinutes, 0);
+    return sessions.filter((s) => s.startedAt >= ts).reduce((acc, s) => acc + s.durationMinutes, 0);
   }, [sessions]);
 
   const dueCardsCount = useMemo(() => {
@@ -254,131 +337,303 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return idx >= 0 ? idx + 1 : null;
   }, [leaderboard, profile.userId]);
 
-  const priorityTasks = useMemo(() => {
+  const urgentTasksCount = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const weekCutoff = today.getTime() + 7 * 24 * 60 * 60 * 1000;
+    return tasks.filter((t) => {
+      if (t.status === 'DONE') return false;
+      if (t.type === 'EXAM' || t.priority === 'HIGH') return true;
+      if (!t.dueDate) return false;
+      const ts = new Date(`${t.dueDate}T00:00:00`).getTime();
+      return ts <= weekCutoff;
+    }).length;
+  }, [tasks]);
+
+  const upcomingTasks = useMemo(() => {
     const weight = { HIGH: 0, MEDIUM: 1, LOW: 2 };
     return tasks
       .filter((t) => t.status !== 'DONE')
-      .sort((a, b) => weight[a.priority] - weight[b.priority])
+      .sort((a, b) => {
+        if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        if (a.dueDate) return -1;
+        if (b.dueDate) return 1;
+        return weight[a.priority] - weight[b.priority];
+      })
       .slice(0, 6);
   }, [tasks]);
 
   const subjectNameMap = useMemo(() => {
-    const map = new Map<string, string>();
-    subjects.forEach((s) => map.set(s.id, s.name));
+    const map = new Map<string, Subject>();
+    subjects.forEach((s) => map.set(s.id, s));
     return map;
   }, [subjects]);
 
-  const minsDisplay = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
-  const secsDisplay = String(secondsLeft % 60).padStart(2, '0');
+  const weeklySubjectProgress = useMemo(() => {
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return subjects.slice(0, 4).map((sub) => {
+      const mins = sessions
+        .filter((s) => s.subjectId === sub.id && s.startedAt >= weekAgo)
+        .reduce((a, s) => a + s.durationMinutes, 0);
+      const hoursDone = mins / 60;
+      const pct = Math.min(100, Math.round((hoursDone / Math.max(0.5, sub.weeklyGoalHours)) * 100));
+      return { sub, hoursDone, pct };
+    });
+  }, [subjects, sessions]);
+
+  const isWidgetVisible = (id: string) =>
+    !hasPremium || custom.visibleWidgets.includes(id as any);
+
+  const displayedClock =
+    presetMode === 'STOPWATCH' ? formatTimerClock(stopwatchSeconds) : formatTimerClock(secondsLeft);
+  const canSaveNow =
+    presetMode === 'STOPWATCH' ? stopwatchSeconds > 0 : phase === 'work' && secondsLeft < workMinutes * 60;
   const currentLevel = Math.floor(profile.xp / 250) + 1;
 
   return (
-    <div className="space-y-6">
-      {/* 4 KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Temps étudié aujourd’hui</p>
-          <p className="mt-2 font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {formatDuration(todayMinutes)}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {sessions.length} session{sessions.length > 1 ? 's' : ''} enregistrée{sessions.length > 1 ? 's' : ''}
-          </p>
-        </div>
-
-        <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Série en cours</p>
-          <p className="mt-2 font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {profile.streak} j
-          </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {profile.lastStudyDate ? `Dernière activité · ${profile.lastStudyDate}` : 'Complétez une session pour démarrer'}
+    <div className="space-y-8">
+      {/* Editorial Greeting Header (unboxed) */}
+      <header className="pb-5 border-b border-[var(--border)] flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="font-display text-2xl sm:text-[28px] font-semibold tracking-tight text-[var(--text)] leading-tight">
+            Bonjour, {profile.fullName}
+          </h1>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            {profile.schoolLevel ? `${profile.schoolLevel} · ` : ''}
+            Niveau <span className="tabular-nums font-medium text-[var(--text-secondary)]">{currentLevel}</span> ·{' '}
+            <span className="tabular-nums">{profile.xp} XP</span>
+            {myRank ? (
+              <>
+                {' '}· Rang <span className="tabular-nums">#{myRank}</span>
+              </>
+            ) : null}
           </p>
         </div>
 
-        <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Cartes dues aujourd’hui</p>
-          <p className="mt-2 font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {dueCardsCount}
-          </p>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => onNavigate('flashcards')}
-            className="mt-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+            onClick={onOpenNewTask}
+            className="px-3 py-1.5 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer whitespace-nowrap"
           >
-            Ouvrir les flashcards <ArrowRight size={12} />
+            + Devoir
+          </button>
+          <button
+            type="button"
+            onClick={onOpenNewNote}
+            className="px-3 py-1.5 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            + Fiche
+          </button>
+          <button
+            type="button"
+            onClick={onOpenNewGrade}
+            className="px-3.5 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Plus size={14} /> Ajouter une note
           </button>
         </div>
+      </header>
 
-        <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Progression & Rang</p>
-          <p className="mt-2 font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {profile.xp} XP
-          </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            Niveau {currentLevel} {myRank ? `· Rang #${myRank}` : '· Non classé'}
-          </p>
-        </div>
-      </div>
-
-      {/* Main Split: Focus Timer + Ambient/Spotify */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Focus Timer */}
-        <section className="lg:col-span-7 p-6 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                Chronomètre Focus
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {phase === 'work' ? 'Phase de travail concentré' : 'Phase de pause'} · Sauvegarde automatique dans
-                studySessions
+      {/* Unified 5-Metric Hairline Strip */}
+      {isWidgetVisible('kpis') && (
+        <section
+          aria-label="Indicateurs clés"
+          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]"
+        >
+          <div className="px-5 py-4 flex flex-col justify-between">
+            <p className="text-xs text-[var(--text-muted)]">Moyenne générale</p>
+            <div className="mt-2 flex items-baseline justify-between gap-2">
+              <p className="tabular-nums text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text)]">
+                {generalAverage !== null ? generalAverage.toFixed(2).replace('.', ',') : '—'}
+                <span className="text-xs font-normal text-[var(--text-muted)]"> / 20</span>
               </p>
-            </div>
-
-            <div className="flex items-center gap-1 p-1 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-              {([
-                { id: 'POMODORO', label: '25 / 5' },
-                { id: 'DEEP_50', label: '50 / 10' },
-                { id: 'CUSTOM', label: 'Personnalisé' },
-              ] as const).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => handleModeChange(m.id)}
-                  className={`px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    presetMode === m.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
+              <button
+                type="button"
+                onClick={() => onNavigate('grades')}
+                className="text-xs text-[var(--accent)] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+              >
+                Notes <ArrowRight size={11} />
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-            <div>
-              <p className="font-mono tabular-nums text-5xl sm:text-6xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                {minsDisplay}:{secsDisplay}
+          <div className="px-5 py-4 flex flex-col justify-between">
+            <p className="text-xs text-[var(--text-muted)]">Échéances & examens</p>
+            <div className="mt-2 flex items-baseline justify-between gap-2">
+              <p className="tabular-nums text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text)]">
+                {urgentTasksCount}
               </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('projects')}
+                className="text-xs text-[var(--accent)] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+              >
+                Devoirs <ArrowRight size={11} />
+              </button>
+            </div>
+          </div>
+
+          <div className="px-5 py-4 flex flex-col justify-between">
+            <p className="text-xs text-[var(--text-muted)]">Étudié aujourd’hui</p>
+            <div className="mt-2 flex items-baseline justify-between gap-2">
+              <p className="tabular-nums text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text)]">
+                {formatDuration(todayMinutes)}
+              </p>
+              <span className="text-xs text-[var(--text-muted)] tabular-nums shrink-0">
+                {sessions.length} session{sessions.length > 1 ? 's' : ''}
+              </span>
+            </div>
+          </div>
+
+          <div className="px-5 py-4 flex flex-col justify-between">
+            <p className="text-xs text-[var(--text-muted)]">Série active</p>
+            <div className="mt-2 flex items-baseline justify-between gap-2">
+              <p className="tabular-nums text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text)]">
+                {profile.streak} j
+              </p>
+              <span className="text-xs text-[var(--text-muted)] truncate">
+                {profile.lastStudyDate || 'À démarrer'}
+              </span>
+            </div>
+          </div>
+
+          <div className="px-5 py-4 flex flex-col justify-between col-span-2 lg:col-span-1">
+            <p className="text-xs text-[var(--text-muted)]">Cartes à réviser</p>
+            <div className="mt-2 flex items-baseline justify-between gap-2">
+              <p className="tabular-nums text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text)]">
+                {dueCardsCount}
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('flashcards')}
+                className="text-xs text-[var(--accent)] hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+              >
+                Réviser <ArrowRight size={11} />
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Main Split: Calm Focus Timer + Streamlined Audio & Recent Notes */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        {/* Focus Timer */}
+        <section className="lg:col-span-7 p-6 sm:p-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] flex flex-col justify-between space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--border)]">
+            <div>
+              <h2 className="font-display text-base font-semibold text-[var(--text)]">
+                Session Focus
+              </h2>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                {presetMode === 'STOPWATCH'
+                  ? 'Chronomètre libre · enregistrement manuel'
+                  : `${phase === 'work' ? 'Concentration' : 'Pause'} · Cycle ${completedCycles + 1} · sauvegarde automatique`}
+              </p>
+            </div>
+
+            {hasPremium ? (
+              <div className="inline-flex flex-wrap items-center gap-1">
+                {custom.focusPresets.map((fp, idx) => {
+                  const active =
+                    presetMode !== 'CUSTOM' && presetMode !== 'STOPWATCH' && selectedPresetIdx === idx;
+                  return (
+                    <button
+                      key={fp.id}
+                      type="button"
+                      onClick={() => handleSelectCustomPreset(idx)}
+                      className={`px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer whitespace-nowrap tabular-nums border ${
+                        active
+                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] font-medium'
+                          : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {fp.workMinutes}/{fp.breakMinutes}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => handleModeChange('CUSTOM')}
+                  className={`px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer whitespace-nowrap border ${
+                    presetMode === 'CUSTOM'
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] font-medium'
+                      : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  Libre
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleModeChange('STOPWATCH')}
+                  className={`px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer whitespace-nowrap border ${
+                    presetMode === 'STOPWATCH'
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] font-medium'
+                      : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  Chrono
+                </button>
+              </div>
+            ) : (
+              <div className="inline-flex flex-wrap items-center gap-1">
+                {([
+                  { id: 'POMODORO', label: '25/5' },
+                  { id: 'DEEP_50', label: '50/10' },
+                  { id: 'CUSTOM', label: 'Libre' },
+                  { id: 'STOPWATCH', label: 'Chrono' },
+                ] as const).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleModeChange(m.id)}
+                    className={`px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer whitespace-nowrap border ${
+                      presetMode === m.id
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] font-medium'
+                        : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center py-1">
+            <div className="sm:col-span-5 bg-transparent border-0 p-0">
+              <p className="tabular-nums text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--text)] bg-transparent border-0 p-0">
+                {displayedClock}
+              </p>
+              {presetMode !== 'STOPWATCH' && (
+                <label className="mt-3 inline-flex items-center gap-2 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoCycle}
+                    onChange={(e) => setAutoCycle(e.target.checked)}
+                    className="accent-[var(--accent)] rounded"
+                  />
+                  <span>Enchaîner les cycles</span>
+                </label>
+              )}
               {timerFeedback && (
-                <p className="mt-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">{timerFeedback}</p>
+                <p className="mt-2 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  {timerFeedback}
+                </p>
               )}
             </div>
 
-            <div className="space-y-3">
+            <div className="sm:col-span-7 space-y-3">
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Matière associée
+                <label className="block text-xs text-[var(--text-muted)] mb-1">
+                  Matière travaillée
                 </label>
                 <select
                   value={selectedSubjectId}
                   onChange={(e) => setSelectedSubjectId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                 >
-                  <option value="">Travail général (sans matière)</option>
+                  <option value="">Travail général</option>
                   {subjects.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
@@ -387,9 +642,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </select>
               </div>
 
+                <div>
+                  <label className="flex items-center justify-between text-xs text-[var(--text-muted)] mb-1">
+                    <span>Chapitre ou thème</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={chapterLabel}
+                    onChange={(e) => setChapterLabel(e.target.value)}
+                    placeholder="Ex: Intégration par parties, TD3…"
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] text-xs text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  />
+                </div>
+
               {presetMode === 'CUSTOM' && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  <label className="block text-xs text-[var(--text-muted)] mb-1">
                     Durée (minutes)
                   </label>
                   <input
@@ -398,18 +666,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     max={180}
                     value={customMinutes}
                     onChange={(e) => handleCustomMinutesChange(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                    className="w-full px-3 py-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] tabular-nums text-xs text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                   />
                 </div>
               )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-2.5 pt-4 border-t border-[var(--border)]">
             <button
               type="button"
               onClick={handleToggleRun}
-              className="px-4 py-2 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              className="px-4 py-2 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               {isRunning ? <Pause size={14} /> : <Play size={14} />}
               {isRunning ? 'Pause' : 'Démarrer'}
@@ -417,201 +685,271 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={handleReset}
-              className="px-4 py-2 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              className="px-3 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw size={14} /> Réinitialiser
+              <RotateCcw size={13} /> Réinitialiser
             </button>
-            {phase === 'work' && secondsLeft < workMinutes * 60 && (
+            {canSaveNow && (
               <button
                 type="button"
                 onClick={handleFinishEarly}
-                className="px-4 py-2 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="px-3 py-2 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ml-auto"
               >
-                <CheckCircle2 size={14} /> Terminer & enregistrer
+                <CheckCircle2 size={13} /> Terminer & enregistrer
               </button>
             )}
           </div>
         </section>
 
-        {/* Ambient Audio + Spotify */}
-        <section className="lg:col-span-5 p-6 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between space-y-5">
+        {/* Ambient Audio + Discreet Spotify + Recent Notes Snapshot */}
+        <section className="lg:col-span-5 p-6 sm:p-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] flex flex-col justify-between space-y-5">
           <div className="space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Volume2 size={16} className="text-indigo-600 dark:text-indigo-400" />
-                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Ambiance sonore & Spotify
+                <Volume2 size={15} className="text-[var(--accent)]" />
+                <h2 className="font-display text-base font-semibold text-[var(--text)]">
+                  Ambiance sonore
                 </h2>
               </div>
-              <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
-                Vol. {Math.round(volume * 100)}%
+              <span className="tabular-nums text-xs text-[var(--text-muted)]">
+                {Math.round(volume * 100)}%
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            {/* Lightweight text/pill sound options (border only on active item) */}
+            <div className="flex flex-wrap items-center gap-1.5">
               {([
                 { id: 'none', label: 'Silence' },
                 { id: 'rain', label: 'Pluie calme' },
                 { id: 'whitenoise', label: 'Bruit blanc' },
-                { id: 'neutral_40hz', label: 'Fréquence 40 Hz' },
-              ] as const).map((sound) => (
-                <button
-                  key={sound.id}
-                  type="button"
-                  onClick={() => handleAmbientChange(sound.id)}
-                  className={`px-3 py-2 rounded-md border text-xs font-medium text-left transition-colors cursor-pointer ${
-                    ambientKind === sound.id
-                      ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                  }`}
-                >
-                  {sound.label}
-                </button>
-              ))}
+                { id: 'cafe', label: 'Café neutre' },
+                { id: 'neutral_40hz', label: '40 Hz' },
+              ] as const).map((sound) => {
+                const isActive = ambientKind === sound.id;
+                return (
+                  <button
+                    key={sound.id}
+                    type="button"
+                    onClick={() => handleAmbientChange(sound.id)}
+                    className={`px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer whitespace-nowrap border ${
+                      isActive
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] font-medium'
+                        : 'border-transparent bg-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {sound.label}
+                  </button>
+                );
+              })}
             </div>
 
-            <div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={volume}
-                onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                aria-label="Volume ambiance sonore"
-                className="w-full accent-indigo-600"
-              />
-            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={volume}
+              onChange={(e) => handleVolumeChange(Number(e.target.value))}
+              aria-label="Volume ambiance sonore"
+              className="w-full h-1.5 accent-[var(--accent)] cursor-pointer"
+            />
+
+            <MusicPlayerPanel />
+
+            <SpotifyFocusBlock isDark={theme === 'dark'} />
           </div>
 
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                <Music size={15} className="text-indigo-600 dark:text-indigo-400" />
-                Intégration Spotify
+          {/* Unboxed recent notes & latest grade snapshot */}
+          <div className="pt-4 border-t border-[var(--border)] space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text)]">
+                <FileText size={13} className="text-[var(--text-muted)]" />
+                Fiches récentes ({notes.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate('flashcards')}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Tout voir
+              </button>
+            </div>
+
+            {notes.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)]">
+                Centralisez vos synthèses de cours par matière.
+              </p>
+            ) : (
+              <div className="divide-y divide-[var(--border)]">
+                {notes.slice(0, 2).map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => onNavigate('flashcards')}
+                    className="w-full py-2 flex items-center justify-between text-left text-xs hover:text-[var(--accent)] transition-colors cursor-pointer"
+                  >
+                    <span className="font-medium text-[var(--text)] truncate pr-3">{n.title}</span>
+                    <span className="text-[var(--text-muted)] shrink-0">
+                      {n.subjectId ? subjectNameMap.get(n.subjectId)?.name || 'Cours' : 'Général'}
+                    </span>
+                  </button>
+                ))}
               </div>
-              {spotifyConnected ? (
-                <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">Connecté</span>
+            )}
+
+            <div className="flex items-center justify-between pt-2 border-t border-[var(--border)] text-xs">
+              <span className="text-[var(--text-muted)]">Dernière note saisie</span>
+              {grades[0] ? (
+                <span className="tabular-nums font-medium text-[var(--text)]">
+                  {grades[0].score} / {grades[0].maxScore} · {subjectNameMap.get(grades[0].subjectId)?.name || ''}
+                </span>
               ) : (
                 <button
                   type="button"
-                  onClick={handleConnectSpotify}
-                  className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  onClick={onOpenNewGrade}
+                  className="text-[var(--accent)] hover:underline cursor-pointer"
                 >
-                  Connecter Spotify
+                  Saisir une note
                 </button>
               )}
             </div>
-
-            {spotifyError && <p className="text-xs text-red-600 dark:text-red-400">{spotifyError}</p>}
-
-            {spotifyConnected && spotifyPlaylists.length > 0 ? (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md max-h-32 overflow-y-auto">
-                {spotifyPlaylists.map((pl) => (
-                  <a
-                    key={pl.id}
-                    href={pl.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-2 flex items-center justify-between text-xs hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
-                  >
-                    <span className="truncate font-medium text-slate-800 dark:text-slate-200">{pl.name}</span>
-                    <span className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0 ml-2">
-                      {pl.tracksCount} <ExternalLink size={11} />
-                    </span>
-                  </a>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {spotifyConnected
-                  ? 'Compte Spotify lié. Lancez votre playlist depuis votre lecteur Spotify.'
-                  : 'Liez votre compte Spotify via OAuth PKCE pour accéder à vos playlists de concentration.'}
-              </p>
-            )}
           </div>
         </section>
       </div>
 
-      {/* Priority Tasks */}
-      <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              Tâches prioritaires
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Prochaines actions ordonnées par niveau de priorité
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+      {/* Premium #14: Weekly Subject Goal Hours Progress (flattened, unboxed items) */}
+      {hasPremium && subjects.length > 0 && isWidgetVisible('weakSubjects') && (
+        <section className="p-6 sm:p-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-base font-semibold text-[var(--text)]">
+                Objectifs hebdomadaires par matière
+              </h2>
+            </div>
             <button
               type="button"
-              onClick={onOpenNewTask}
-              className="px-3 py-1.5 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              onClick={() => onNavigate('customization')}
+              className="text-xs text-[var(--accent)] hover:underline cursor-pointer"
             >
-              <Plus size={14} /> Nouvelle tâche
+              Personnaliser
             </button>
           </div>
-        </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {weeklySubjectProgress.map(({ sub, hoursDone, pct }) => (
+              <div key={sub.id} className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium truncate text-[var(--text)] pr-2">{sub.name}</span>
+                  <span className="tabular-nums text-[var(--text-muted)] shrink-0">
+                    {hoursDone.toFixed(1)}h / {sub.weeklyGoalHours}h
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                  <div className="h-full" style={{ width: `${pct}%`, backgroundColor: sub.color }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
-        {priorityTasks.length === 0 ? (
-          <div className="p-10 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              Aucune tâche en attente pour le moment.
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Ajoutez votre première tâche ou clonez un modèle depuis Projets & Matières.
-            </p>
-            <button
-              type="button"
-              onClick={onOpenNewTask}
-              className="px-4 py-2 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              Créer une tâche
-            </button>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {priorityTasks.map((task) => {
-              const subjectLabel = task.subjectId ? subjectNameMap.get(task.subjectId) : null;
-              return (
-                <div
-                  key={task.id}
-                  className="px-6 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+      {/* Upcoming Deadlines & Priority Tasks — harmonized continuous light surface, subtle #E2DFD5 border, no double frame */}
+      {isWidgetVisible('upcomingTasks') && (
+        <section className="p-6 sm:p-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-[var(--border)]">
+            <div className="flex items-center gap-2.5">
+              <CalendarClock size={16} className="text-[var(--accent)]" />
+              <div>
+                <h2 className="font-display text-base font-semibold text-[var(--text)]">
+                  Prochains devoirs & révisions
+                </h2>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Classés par échéance la plus proche puis par priorité
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              {hasPremium && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('planning')}
+                  className="text-xs text-[var(--text-secondary)] hover:text-[var(--text)] hover:underline cursor-pointer whitespace-nowrap"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => dbService.updateTask(profile, task, { status: 'DONE' })}
-                      title="Marquer comme terminé"
-                      className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 hover:border-indigo-600 flex items-center justify-center text-transparent hover:text-indigo-600 transition-colors shrink-0 cursor-pointer"
-                    >
-                      <CheckCircle2 size={14} />
-                    </button>
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">{task.title}</p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {subjectLabel || 'Général'} · Priorité{' '}
-                        {task.priority === 'HIGH' ? 'Haute' : task.priority === 'MEDIUM' ? 'Moyenne' : 'Basse'} ·{' '}
-                        <span className="font-mono tabular-nums">{task.estimatedMinutes} min</span>
-                        {task.dueDate ? ` · Échéance ${task.dueDate}` : ''}
-                      </p>
+                  Planning IA
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenNewTask}
+                className="px-2.5 py-1.5 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus size={13} /> Ajouter
+              </button>
+            </div>
+          </div>
+
+          {upcomingTasks.length === 0 ? (
+            <div className="py-6 text-center space-y-1.5">
+              <p className="text-sm font-medium text-[var(--text)]">
+                Aucun devoir ni contrôle en attente.
+              </p>
+              <p className="text-xs text-[var(--text-muted)]">
+                Ajoutez vos prochains examens ou devoirs pour garder une vue claire de la semaine.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--border)]">
+              {upcomingTasks.map((task) => {
+                const sub = task.subjectId ? subjectNameMap.get(task.subjectId) : null;
+                const dueMeta = computeDueLabel(task.dueDate);
+                return (
+                  <div
+                    key={task.id}
+                    className="py-3 flex items-center justify-between gap-4 transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => dbService.updateTask(profile, task, { status: 'DONE' })}
+                        title="Marquer comme terminé"
+                        className="w-4 h-4 rounded border border-[var(--border-strong)] hover:border-[var(--accent)] flex items-center justify-center text-transparent hover:text-[var(--accent)] transition-colors shrink-0 cursor-pointer"
+                      >
+                        <CheckCircle2 size={12} />
+                      </button>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-[var(--text)] truncate">{task.title}</p>
+                        <p className="text-xs text-[var(--text-muted)]">
+                          {TASK_TYPE_LABELS[task.type || 'HOMEWORK']} · {sub ? sub.name : 'Général'} ·{' '}
+                          <span className="tabular-nums">{task.estimatedMinutes} min</span>
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-4 shrink-0">
+                      {dueMeta && (
+                        <span
+                          className={`tabular-nums text-xs ${
+                            dueMeta.urgent
+                              ? 'text-amber-700 dark:text-amber-400 font-medium'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {dueMeta.text}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('projects')}
+                        className="text-xs text-[var(--accent)] hover:underline cursor-pointer"
+                      >
+                        Ouvrir
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('projects')}
-                    className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 cursor-pointer"
-                  >
-                    Ouvrir
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 };

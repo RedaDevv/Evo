@@ -2,17 +2,21 @@
   "entities": {
     "Profile": {
       "title": "Profile",
-      "description": "User academic profile, RBAC role, subscription plan and study progression",
+      "description": "User academic profile, RBAC role, subscription plan, customization and study progression",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "schoolLevel": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "enum": ["STUDENT", "MODERATOR", "ADMIN"] },
         "plan": { "type": "string", "enum": ["FREE", "PREMIUM_DEMO", "PREMIUM"] },
+        "subscriptionCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
         "demoCodeUsed": { "type": "string", "maxLength": 40 },
         "demoRequestId": { "type": "string", "maxLength": 128 },
         "demoExpiresAt": { "type": "number" },
+        "customization": { "type": "object" },
+        "aiQuotaUsed": { "type": "number" },
         "xp": { "type": "number" },
         "streak": { "type": "number" },
         "lastStudyDate": { "type": "string", "maxLength": 20 },
@@ -20,7 +24,30 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "fullName", "email", "role", "plan", "xp", "streak", "themePreference", "createdAt", "updatedAt"]
+      "required": ["userId", "fullName", "email", "schoolLevel", "role", "plan", "xp", "streak", "themePreference", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Moroccan MAD payment transaction and receipt lifecycle with admin verification",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "planType": { "type": "string", "enum": ["PREMIUM"] },
+        "billingCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
+        "amountMad": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CARD_CMI", "BANK_TRANSFER_RIB", "CASH_SLIP"] },
+        "orderReference": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "proofReference": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["PENDING_VERIFICATION", "PAID", "REJECTED"] },
+        "receiptNumber": { "type": "string", "maxLength": 64 },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "validatedAt": { "type": "number" },
+        "validatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["userId", "userEmail", "fullName", "planType", "billingCycle", "amountMad", "paymentMethod", "orderReference", "status", "createdAt"]
     },
     "LeaderboardEntry": {
       "title": "LeaderboardEntry",
@@ -39,7 +66,7 @@
     },
     "DemoRequest": {
       "title": "DemoRequest",
-      "description": "Free Premium demo access request and approval lifecycle",
+      "description": "Free Premium demo access request, admin notification tracking and activation code lifecycle",
       "type": "object",
       "properties": {
         "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
@@ -49,7 +76,9 @@
         "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
         "activationCode": { "type": "string", "maxLength": 40 },
         "codeExpiresAt": { "type": "number" },
+        "demoDurationDays": { "type": "number" },
         "rejectionReason": { "type": "string", "maxLength": 300 },
+        "adminNotifiedAt": { "type": "number" },
         "emailSentAt": { "type": "number" },
         "usedAt": { "type": "number" },
         "usedByUid": { "type": "string", "maxLength": 128 },
@@ -57,30 +86,52 @@
         "reviewedAt": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["fullName", "email", "schoolOrLevel", "status", "createdAt"]
+      "required": ["fullName", "email", "schoolOrLevel", "status", "demoDurationDays", "createdAt"]
     },
     "Subject": {
       "title": "Subject",
-      "description": "Academic subject or project category",
+      "description": "Academic subject with coefficient, target average and weekly study goal",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "coefficient": { "type": "number" },
         "color": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "targetAverage": { "type": "number" },
         "weeklyGoalHours": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "name", "color", "weeklyGoalHours", "createdAt"]
+      "required": ["userId", "name", "coefficient", "color", "targetAverage", "weeklyGoalHours", "createdAt"]
+    },
+    "Grade": {
+      "title": "Grade",
+      "description": "Class grade entry tied to a subject with custom scale, type, coefficient and period",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "assessmentType": { "type": "string", "enum": ["DS", "DM", "TP", "INTERRO", "EXAM"] },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "coefficient": { "type": "number" },
+        "period": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subjectId", "title", "score", "maxScore", "coefficient", "period", "date", "createdAt"]
     },
     "Task": {
       "title": "Task",
-      "description": "Kanban / list study task tied to an optional subject",
+      "description": "Homework, exam, revision or project task tied to an optional subject",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "subjectId": { "type": "string", "maxLength": 128 },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
         "description": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["HOMEWORK", "EXAM", "REVISION", "PROJECT"] },
         "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
         "status": { "type": "string", "enum": ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] },
         "dueDate": { "type": "string", "maxLength": 40 },
@@ -88,7 +139,22 @@
         "completedAt": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "title", "priority", "status", "estimatedMinutes", "createdAt"]
+      "required": ["userId", "title", "type", "priority", "status", "estimatedMinutes", "createdAt"]
+    },
+    "StudyNote": {
+      "title": "StudyNote",
+      "description": "Structured course summary / study sheet tied to an optional subject",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 25000 },
+        "tags": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "content", "tags", "updatedAt", "createdAt"]
     },
     "FlashcardDeck": {
       "title": "FlashcardDeck",
@@ -123,11 +189,12 @@
     },
     "StudySession": {
       "title": "StudySession",
-      "description": "Completed focus timer study session",
+      "description": "Completed focus timer study session with optional chapter label",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "subjectId": { "type": "string", "maxLength": 128 },
+        "chapterLabel": { "type": "string", "maxLength": 140 },
         "durationMinutes": { "type": "number" },
         "mode": { "type": "string", "enum": ["POMODORO", "DEEP_50", "CUSTOM"] },
         "startedAt": { "type": "number" },
@@ -143,13 +210,14 @@
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 50 },
         "action": { "type": "string", "minLength": 1, "maxLength": 80 },
         "entityType": { "type": "string", "minLength": 1, "maxLength": 50 },
         "entityId": { "type": "string", "maxLength": 128 },
         "details": { "type": "string", "minLength": 1, "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "action", "entityType", "details", "createdAt"]
+      "required": ["userId", "category", "action", "entityType", "details", "createdAt"]
     },
     "Backup": {
       "title": "Backup",
@@ -181,23 +249,16 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["authorId", "authorName", "title", "category", "description", "isPublic", "moderationStatus", "subjectPreset", "tasksPreset", "createdAt"]
-    },
-    "SpotifyTokens": {
-      "title": "SpotifyTokens",
-      "description": "Spotify API tokens of the user",
-      "type": "object",
-      "properties": {
-        "access_token": { "type": "string", "maxLength": 1000 },
-        "refresh_token": { "type": "string", "maxLength": 1000 },
-        "expiresAt": { "type": "number" }
-      },
-      "required": ["access_token", "refresh_token", "expiresAt"]
     }
   },
   "firestore": {
     "/profiles/{userId}": {
       "schema": "Profile",
-      "description": "Private user profiles with RBAC role and subscription plan"
+      "description": "Private user profiles with RBAC role, subscription plan and customization"
+    },
+    "/payments/{paymentId}": {
+      "schema": "Payment",
+      "description": "Morocco MAD payment orders, proofs and receipts"
     },
     "/leaderboard/{userId}": {
       "schema": "LeaderboardEntry",
@@ -209,11 +270,19 @@
     },
     "/subjects/{subjectId}": {
       "schema": "Subject",
-      "description": "User academic subjects"
+      "description": "User academic subjects with coefficient and target average"
+    },
+    "/grades/{gradeId}": {
+      "schema": "Grade",
+      "description": "User class grades and evaluations"
     },
     "/tasks/{taskId}": {
       "schema": "Task",
-      "description": "User tasks across Kanban and List views"
+      "description": "User homework, exams, revisions and projects"
+    },
+    "/studyNotes/{noteId}": {
+      "schema": "StudyNote",
+      "description": "User course summaries and study notes"
     },
     "/flashcardDecks/{deckId}": {
       "schema": "FlashcardDeck",
@@ -238,10 +307,6 @@
     "/templates/{templateId}": {
       "schema": "Template",
       "description": "Clonable study project templates"
-    },
-    "/users/{userId}/spotifyTokens/{tokenId}": {
-      "schema": "SpotifyTokens",
-      "description": "User Spotify OAuth PKCE tokens"
     }
   }
 }

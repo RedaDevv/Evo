@@ -3,42 +3,201 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
+  --font-serif: "Source Serif 4", Georgia, serif;
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Public Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
-  --bg: #F8FAFC;
-  --surface: #FFFFFF;
-  --surface-muted: #F1F5F9;
-  --text: #0F172A;
-  --text-muted: #475569;
-  --border: #E2E8F0;
-  --accent: #4F46E5;
-  --accent-hover: #4338CA;
+  --bg-canvas: #F5F4EE;
+  --bg-surface: #FAF9F5;
+  --bg-elevated: #FFFFFF;
+  --bg-hover: #ECEAE2;
+  --border-subtle: #E2DFD5;
+  --border-strong: #D0CCC0;
+  --text-primary: #191918;
+  --text-secondary: #5A5852;
+  --text-muted: #827F77;
+  --accent-primary: #C96442;
+  --accent-hover: #B35435;
+  --accent-soft: #F4E6E0;
+  --accent-border: #E5B9A9;
+  --accent-ink: #8E3F24;
+
+  /* Component aliases bound strictly to Anthropic light tokens */
+  --bg: var(--bg-canvas);
+  --surface: var(--bg-surface);
+  --surface-elevated: var(--bg-elevated);
+  --surface-muted: var(--bg-hover);
+  --text: var(--text-primary);
+  --border: var(--border-subtle);
+  --accent: var(--accent-primary);
+  --evo-radius: 0.5rem;
 }
 
 .dark {
-  --bg: #0F172A;
-  --surface: #1E293B;
-  --surface-muted: #162032;
-  --text: #F8FAFC;
-  --text-muted: #94A3B8;
-  --border: #334155;
-  --accent: #6366F1;
-  --accent-hover: #818CF8;
+  --bg-canvas: #181715;
+  --bg-surface: #21201D;
+  --bg-elevated: #282623;
+  --bg-hover: #2E2B27;
+  --border-subtle: #33302B;
+  --border-strong: #46423B;
+  --text-primary: #F5F2EC;
+  --text-secondary: #B8B2A8;
+  --text-muted: #958F85;
+  --accent-primary: #D97757;
+  --accent-hover: #C96442;
+  --accent-soft: rgba(217, 119, 87, 0.14);
+  --accent-border: rgba(217, 119, 87, 0.35);
+  --accent-ink: #F2A88E;
+
+  --bg: var(--bg-canvas);
+  --surface: var(--bg-surface);
+  --surface-elevated: var(--bg-elevated);
+  --surface-muted: var(--bg-hover);
+  --text: var(--text-primary);
+  --border: var(--border-subtle);
+  --accent: var(--accent-primary);
+}
+
+[data-accent="claude"] {
+  --accent-primary: #C96442;
+  --accent-hover: #B35435;
+  --accent-soft: #F4E6E0;
+  --accent-border: #E5B9A9;
+  --accent-ink: #8E3F24;
+  --accent: var(--accent-primary);
+}
+
+.dark[data-accent="claude"] {
+  --accent-primary: #D97757;
+  --accent-hover: #C96442;
+  --accent-soft: rgba(217, 119, 87, 0.14);
+  --accent-border: rgba(217, 119, 87, 0.35);
+  --accent-ink: #F2A88E;
+  --accent: var(--accent-primary);
+}
+
+[data-accent="slate"] {
+  --accent-primary: #3E3C37;
+  --accent-hover: #292724;
+  --accent-soft: #ECEAE2;
+  --accent-border: #D0CCC0;
+  --accent-ink: #191918;
+  --accent: var(--accent-primary);
+}
+
+.dark[data-accent="slate"] {
+  --accent-primary: #C5BFB5;
+  --accent-hover: #DDD8CE;
+  --accent-soft: rgba(197, 191, 181, 0.14);
+  --accent-border: rgba(197, 191, 181, 0.35);
+  --accent-ink: #F5F2EC;
+  --accent: var(--accent-primary);
+}
+
+[data-accent="forest"] {
+  --accent-primary: #0F766E;
+  --accent-hover: #115E59;
+  --accent-soft: #F0FDFA;
+  --accent-border: #99F6E4;
+  --accent-ink: #115E59;
+  --accent: var(--accent-primary);
+}
+
+.dark[data-accent="forest"] {
+  --accent-primary: #14B8A6;
+  --accent-hover: #0D9488;
+  --accent-soft: rgba(20, 184, 166, 0.14);
+  --accent-border: rgba(20, 184, 166, 0.35);
+  --accent-ink: #5EEAD4;
+  --accent: var(--accent-primary);
+}
+
+[data-accent="burgundy"] {
+  --accent-primary: #881337;
+  --accent-hover: #9F1239;
+  --accent-soft: #FFF1F2;
+  --accent-border: #FECDD3;
+  --accent-ink: #881337;
+  --accent: var(--accent-primary);
+}
+
+.dark[data-accent="burgundy"] {
+  --accent-primary: #E11D48;
+  --accent-hover: #BE123C;
+  --accent-soft: rgba(225, 29, 72, 0.14);
+  --accent-border: rgba(225, 29, 72, 0.35);
+  --accent-ink: #FDA4AF;
+  --accent: var(--accent-primary);
+}
+
+[data-accent="navy"] {
+  --accent-primary: #1E3A8A;
+  --accent-hover: #1E40AF;
+  --accent-soft: #EFF6FF;
+  --accent-border: #BFDBFE;
+  --accent-ink: #1E3A8A;
+  --accent: var(--accent-primary);
+}
+
+.dark[data-accent="navy"] {
+  --accent-primary: #3B82F6;
+  --accent-hover: #2563EB;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.35);
+  --accent-ink: #93C5FD;
+  --accent: var(--accent-primary);
+}
+
+[data-accent="sand"] {
+  --accent-primary: #92400E;
+  --accent-hover: #78350F;
+  --accent-soft: #FFFBEB;
+  --accent-border: #FDE68A;
+  --accent-ink: #92400E;
+  --accent: var(--accent-primary);
+}
+
+.dark[data-accent="sand"] {
+  --accent-primary: #D97706;
+  --accent-hover: #B45309;
+  --accent-soft: rgba(217, 119, 6, 0.15);
+  --accent-border: rgba(217, 119, 6, 0.35);
+  --accent-ink: #FCD34D;
+  --accent: var(--accent-primary);
+}
+
+[data-density="compact"] main {
+  font-size: 0.94rem;
+}
+
+[data-density="relaxed"] main {
+  line-height: 1.6;
+}
+
+[data-radius="sharp"] .rounded-lg {
+  border-radius: 0.25rem;
+}
+
+[data-radius="soft"] .rounded-lg {
+  border-radius: 0.75rem;
 }
 
 body {
   font-family: var(--font-sans);
-  background-color: var(--bg);
-  color: var(--text);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
   margin: 0;
   padding: 0;
 }
 
-h1, h2, h3, h4, .font-display {
+h1, h2 {
+  font-family: var(--font-serif);
+}
+
+h3, h4, .font-display {
   font-family: var(--font-display);
 }
 
@@ -55,6 +214,26 @@ h1, h2, h3, h4, .font-display {
   }
 }
 
+@media print {
+  .print-hidden {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+    color: #191918 !important;
+  }
+  .print-surface {
+    position: static !important;
+    box-shadow: none !important;
+    border: 1px solid #E2DFD5 !important;
+    background: #FFFFFF !important;
+    color: #191918 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+  }
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -65,18 +244,18 @@ h1, h2, h3, h4, .font-display {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #CBD5E1;
+  background: #D0CCC0;
   border-radius: 6px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94A3B8;
+  background: #B5B0A3;
 }
 
 .dark ::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: #33302B;
 }
 
 .dark ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+  background: #46423B;
 }

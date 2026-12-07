@@ -26,38 +26,38 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
   return (
     <div className="space-y-6">
       {/* Level Progress */}
-      <section className="p-6 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4">
+      <section className="p-6 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Progression personnelle</p>
-            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
+            <p className="text-xs text-[var(--text-muted)]">Progression personnelle</p>
+            <h2 className="font-display text-xl font-bold text-[var(--text)] mt-0.5 tabular-nums">
               Niveau {currentLevel} · {profile.xp} XP
             </h2>
           </div>
-          <div className="text-right font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
+          <div className="text-right font-mono tabular-nums text-xs text-[var(--text-muted)]">
             <p>Série active : {profile.streak} j</p>
             <p>{xpToNext} XP avant le niveau {currentLevel + 1}</p>
           </div>
         </div>
 
-        <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-          <div className="h-full bg-indigo-600 transition-all" style={{ width: `${levelProgress}%` }} />
+        <div className="h-2 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+          <div className="h-full bg-[var(--accent)] transition-all" style={{ width: `${levelProgress}%` }} />
         </div>
       </section>
 
       {/* Leaderboard Table */}
-      <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
+      <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+        <div className="px-6 py-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h3 className="font-display text-base font-semibold text-[var(--text)]">
               Classement des étudiants
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-[var(--text-muted)]">
               Données publiques anonymisées d’e-mail · Tri en temps réel
             </p>
           </div>
 
-          <div className="flex items-center p-1 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center p-1 rounded-md bg-[var(--surface-muted)] border border-[var(--border)]">
             {([
               { id: 'weekly', label: 'Semaine' },
               { id: 'monthly', label: 'Mois' },
@@ -69,8 +69,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
                 onClick={() => setPeriod(tab.id)}
                 className={`px-3 py-1 rounded text-xs font-medium cursor-pointer ${
                   period === tab.id
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'bg-[var(--surface)] text-[var(--text)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
                 {tab.label}
@@ -80,14 +80,14 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
         </div>
 
         {sortedEntries.length === 0 ? (
-          <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+          <div className="p-10 text-center text-xs text-[var(--text-muted)]">
             Aucun participant enregistré dans le classement pour le moment.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[560px]">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <tr className="border-b border-[var(--border)] text-xs font-medium text-[var(--text-muted)]">
                   <th className="py-3 px-6">Rang</th>
                   <th className="py-3 px-6">Étudiant</th>
                   <th className="py-3 px-6">Niveau</th>
@@ -95,7 +95,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
                   <th className="py-3 px-6 text-right">XP ({period === 'weekly' ? 'Sem.' : period === 'monthly' ? 'Mois' : 'Total'})</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+              <tbody className="divide-y divide-[var(--border)] text-xs">
                 {sortedEntries.map((entry, idx) => {
                   const isMe = entry.userId === profile.userId;
                   const score =
@@ -110,23 +110,23 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ profile, entri
                       key={entry.id}
                       className={
                         isMe
-                          ? 'bg-indigo-50/60 dark:bg-indigo-950/30 font-medium'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          ? 'bg-[var(--accent-soft)] font-medium'
+                          : 'hover:bg-[var(--surface-muted)]'
                       }
                     >
-                      <td className="py-3.5 px-6 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      <td className="py-3.5 px-6 font-mono tabular-nums text-[var(--text-muted)]">
                         #{idx + 1}
                       </td>
-                      <td className="py-3.5 px-6 text-slate-900 dark:text-slate-100">
-                        {entry.displayName} {isMe && <span className="text-indigo-600 dark:text-indigo-400">(Vous)</span>}
+                      <td className="py-3.5 px-6 text-[var(--text)]">
+                        {entry.displayName} {isMe && <span className="text-[var(--accent-ink)] font-semibold">(Vous)</span>}
                       </td>
-                      <td className="py-3.5 px-6 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <td className="py-3.5 px-6 font-mono tabular-nums text-[var(--text-muted)]">
                         Niv. {level}
                       </td>
-                      <td className="py-3.5 px-6 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <td className="py-3.5 px-6 text-right font-mono tabular-nums text-[var(--text-muted)]">
                         {entry.streak} j
                       </td>
-                      <td className="py-3.5 px-6 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                      <td className="py-3.5 px-6 text-right font-mono tabular-nums font-semibold text-[var(--text)]">
                         {score} XP
                       </td>
                     </tr>

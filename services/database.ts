@@ -33,24 +33,36 @@ import {
 import { auth, db, googleProvider, isFirebaseConfigured } from '../firebase';
 import {
   ActivityLog,
+  AssessmentType,
   BackupRecord,
   DemoRequest,
   Flashcard,
   FlashcardDeck,
+  GradeEntry,
   LeaderboardEntry,
+  PaymentMethod,
+  PaymentRecord,
   Profile,
+  ProfileCustomization,
+  ScheduleBlock,
+  StudyNote,
   StudySession,
   StudySessionMode,
   StudyTask,
   StudyTemplate,
   Subject,
+  SubscriptionCycle,
   TaskPriority,
   TaskStatus,
+  TaskType,
   TemplateModerationStatus,
   ThemePreference,
   UserPlan,
   UserRole,
 } from '../types';
+import { DEFAULT_CUSTOMIZATION, isPremiumActive, mergeCustomization } from './planFeatures';
+
+export const BOOTSTRAP_ADMIN_EMAIL = 'reda.elhajji.43@gmail.com';
 
 export enum OperationType {
   CREATE = 'create',
@@ -151,7 +163,6 @@ export function computeSm2Update(
   card: Pick<Flashcard, 'easeFactor' | 'intervalDays' | 'repetitions'>,
   grade: 1 | 2 | 3 | 4
 ) {
-  // grade: 1=À revoir, 2=Difficile, 3=Bien, 4=Facile
   const qualityMap = { 1: 1, 2: 3, 3: 4, 4: 5 } as const;
   const q = qualityMap[grade];
   let repetitions = card.repetitions;
@@ -194,10 +205,11 @@ export function computeSm2Update(
 
 function generateDemoCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = new Uint8Array(6);
+  const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
-  const suffix = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
-  return `EVO-DEMO-${suffix}-2026`;
+  const part1 = Array.from(bytes.slice(0, 4), (b) => alphabet[b % alphabet.length]).join('');
+  const part2 = Array.from(bytes.slice(4, 8), (b) => alphabet[b % alphabet.length]).join('');
+  return `EVO-DEMO-${part1}-${part2}`;
 }
 
 function buildDemoEmailContent(
@@ -212,7 +224,7 @@ function buildDemoEmailContent(
     : '';
   if (type === 'APPROVED') {
     const subject = 'EVO STUDY — Votre code d’accès démo Premium';
-    const text = `Bonjour ${req.fullName},\n\nVotre demande de démo Premium EVO STUDY a été approuvée.\n\nCode d'activation : ${activationCode}\nE-mail associé : ${req.email}\nCode valable jusqu'au : ${expiryStr}\n\nPour activer votre accès Premium Démo (14 jours) :\n1. Ouvrez EVO STUDY et connectez-vous ou créez un compte avec l'adresse ${req.email}.\n2. Ouvrez l'onglet « Activer un code démo » et saisissez le code ci-dessus.\n\nCordialement,\nL'équipe EVO STUDY`;
+    const text = `Bonjour ${req.fullName},\n\nVotre demande de démo Premium EVO STUDY a été approuvée.\n\nCode d'activation : ${activationCode}\nE-mail associé : ${req.email}\nCode valable jusqu'au : ${expiryStr}\n\nPour activer votre accès Premium Démo (${req.demoDurationDays || 14} jours) :\n1. Ouvrez EVO STUDY et connectez-vous ou créez un compte avec l'adresse ${req.email}.\n2. Ouvrez l'onglet « Activer un code démo » et saisissez le code ci-dessus.\n\nCordialement,\nL'équipe EVO STUDY`;
     const mailtoHref = `mailto:${encodeURIComponent(req.email)}?subject=${encodeURIComponent(
       subject
     )}&body=${encodeURIComponent(text)}`;
@@ -226,6 +238,31 @@ function buildDemoEmailContent(
     subject
   )}&body=${encodeURIComponent(text)}`;
   return { subject, text, mailtoHref, expiryStr: '' };
+}
+
+function buildAdminDemoAlertMailto(input: {
+  requestId: string;
+  fullName: string;
+  email: string;
+  schoolOrLevel: string;
+  objective?: string;
+  adminReviewUrl: string;
+}) {
+  const subject = `EVO STUDY — Demande démo Premium (${input.fullName})`;
+  const body = [
+    'Nouvelle demande de démo Premium EVO STUDY :',
+    '',
+    `Référence : ${input.requestId}`,
+    `Nom complet : ${input.fullName}`,
+    `E-mail : ${input.email}`,
+    `Établissement / Niveau : ${input.schoolOrLevel}`,
+    `Objectif : ${input.objective?.trim() || 'Non précisé'}`,
+    '',
+    `Accepter ou refuser la demande : ${input.adminReviewUrl}`,
+  ].join('\n');
+  return `mailto:${encodeURIComponent(BOOTSTRAP_ADMIN_EMAIL)}?subject=${encodeURIComponent(
+    subject
+  )}&body=${encodeURIComponent(body)}`;
 }
 
 export const dbService = {
@@ -254,9 +291,16 @@ export const dbService = {
     return res.user;
   },
 
-  async signup(fullName: string, email: string, password: string) {
+  async signup(fullName: string, email: string, password: string, schoolLevel?: string) {
     const res = await createUserWithEmailAndPassword(auth, email.trim(), password);
     await updateProfile(res.user, { displayName: fullName.trim() });
+    if (schoolLevel?.trim()) {
+      try {
+        localStorage.setItem(`evo_pending_level_${res.user.uid}`, schoolLevel.trim().slice(0, 120));
+      } catch {
+        // ignore
+      }
+    }
     await sendEmailVerification(res.user);
     return res.user;
   },
@@ -288,28 +332,41 @@ export const dbService = {
     await signOut(auth);
   },
 
-  // ---------------- PROFILE & MIGRATION ----------------
+  // ---------------- PROFILE & BOOTSTRAP ADMIN ----------------
   async ensureProfile(user: FirebaseUser): Promise<Profile | null> {
     if (!user.emailVerified) return null;
     const profileRef = doc(db, 'profiles', user.uid);
     const lbRef = doc(db, 'leaderboard', user.uid);
+    const emailLower = (user.email || '').toLowerCase();
+    const isBootstrap = emailLower === BOOTSTRAP_ADMIN_EMAIL;
+
     try {
       const snap = await getDoc(profileRef);
       if (!snap.exists()) {
-        const isBootstrap = (user.email || '').toLowerCase() === 'reda.elhajji.43@gmail.com';
+        let pendingLevel = '';
+        try {
+          pendingLevel = localStorage.getItem(`evo_pending_level_${user.uid}`) || '';
+          localStorage.removeItem(`evo_pending_level_${user.uid}`);
+        } catch {
+          pendingLevel = '';
+        }
+
         const fullName = (user.displayName || 'Étudiant').slice(0, 120);
-        const email = (user.email || '').toLowerCase();
         const role: UserRole = isBootstrap ? 'ADMIN' : 'STUDENT';
         const batch = writeBatch(db);
         batch.set(profileRef, {
           userId: user.uid,
           fullName,
-          email,
+          email: emailLower,
+          schoolLevel: pendingLevel.slice(0, 120),
           role,
           plan: 'FREE',
+          subscriptionCycle: null,
           demoCodeUsed: null,
           demoRequestId: null,
           demoExpiresAt: null,
+          customization: DEFAULT_CUSTOMIZATION,
+          aiQuotaUsed: 0,
           xp: 0,
           streak: 0,
           lastStudyDate: null,
@@ -328,7 +385,7 @@ export const dbService = {
         });
         await batch.commit();
 
-        // Migrate any legacy tasks from users/{uid}/tasks cleanly
+        // Migrate any legacy tasks from users/{uid}/tasks
         try {
           const legacyTasksSnap = await getDocs(query(collection(db, 'users', user.uid, 'tasks'), limit(50)));
           if (!legacyTasksSnap.empty) {
@@ -341,8 +398,8 @@ export const dbService = {
                 subjectId: null,
                 title: String(d.title || 'Tâche importée').slice(0, 200),
                 description: d.description ? String(d.description).slice(0, 1000) : null,
-                priority:
-                  d.priority === 'high' ? 'HIGH' : d.priority === 'low' ? 'LOW' : 'MEDIUM',
+                type: 'HOMEWORK',
+                priority: d.priority === 'high' ? 'HIGH' : d.priority === 'low' ? 'LOW' : 'MEDIUM',
                 status:
                   d.status === 'done'
                     ? 'DONE'
@@ -359,7 +416,7 @@ export const dbService = {
             await migrateBatch.commit();
           }
         } catch {
-          // Ignore if no legacy data exists
+          // ignore if no legacy data
         }
 
         const freshSnap = await getDoc(profileRef);
@@ -367,17 +424,35 @@ export const dbService = {
       }
 
       const mapped = this.mapProfile(snap.id, snap.data());
-      // Auto-expire PREMIUM_DEMO if past demoExpiresAt
+
+      // Auto-promote bootstrap admin if existing record had STUDENT
+      if (isBootstrap && mapped.role !== 'ADMIN') {
+        await updateDoc(profileRef, {
+          role: 'ADMIN',
+          updatedAt: serverTimestamp(),
+        });
+        mapped.role = 'ADMIN';
+      }
+
+      // Auto-expire PREMIUM_DEMO after 14 days
       if (mapped.plan === 'PREMIUM_DEMO' && mapped.demoExpiresAt && mapped.demoExpiresAt <= Date.now()) {
         await updateDoc(profileRef, {
           plan: 'FREE',
           demoExpiresAt: null,
           updatedAt: serverTimestamp(),
         });
-        await this.logActivity(user.uid, 'DEMO_PLAN_EXPIRED', 'profile', user.uid, 'Expiration automatique de la démo Premium (14 jours).');
+        await this.logActivity(
+          user.uid,
+          'ADMIN',
+          'DEMO_PLAN_EXPIRED',
+          'profile',
+          user.uid,
+          'Expiration automatique de la démo Premium (14 jours).'
+        );
         mapped.plan = 'FREE';
         mapped.demoExpiresAt = null;
       }
+
       return mapped;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `profiles/${user.uid}`);
@@ -390,11 +465,18 @@ export const dbService = {
       userId: data.userId,
       fullName: data.fullName,
       email: data.email,
+      schoolLevel: data.schoolLevel || '',
       role: data.role,
       plan: data.plan,
+      subscriptionCycle:
+        data.subscriptionCycle === 'MONTHLY' || data.subscriptionCycle === 'ANNUAL'
+          ? data.subscriptionCycle
+          : null,
       demoCodeUsed: data.demoCodeUsed ?? null,
       demoRequestId: data.demoRequestId ?? null,
       demoExpiresAt: data.demoExpiresAt ?? null,
+      customization: data.customization ? mergeCustomization(data.customization) : DEFAULT_CUSTOMIZATION,
+      aiQuotaUsed: Number(data.aiQuotaUsed || 0),
       xp: Number(data.xp || 0),
       streak: Number(data.streak || 0),
       lastStudyDate: data.lastStudyDate ?? null,
@@ -428,23 +510,55 @@ export const dbService = {
     }
   },
 
-  async updateProfileName(userId: string, fullName: string) {
-    const clean = fullName.trim().slice(0, 120);
+  async updateCustomization(userId: string, customization: ProfileCustomization) {
+    try {
+      await updateDoc(doc(db, 'profiles', userId), {
+        customization,
+        updatedAt: serverTimestamp(),
+      });
+      await this.logActivity(
+        userId,
+        'ADMIN',
+        'CUSTOMIZATION_UPDATED',
+        'profiles',
+        userId,
+        `Personnalisation enregistrée (${customization.accentPalette}, ${customization.activeLayoutName})`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `profiles/${userId}`);
+    }
+  },
+
+  async incrementAiQuota(userId: string, currentCount: number) {
+    try {
+      await updateDoc(doc(db, 'profiles', userId), {
+        aiQuotaUsed: Math.max(0, Math.min(100000, currentCount + 1)),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // non-blocking
+    }
+  },
+
+  async updateProfileInfo(userId: string, fullName: string, schoolLevel: string) {
+    const cleanName = fullName.trim().slice(0, 120);
+    const cleanLevel = schoolLevel.trim().slice(0, 120);
     try {
       if (auth.currentUser) {
-        await updateProfile(auth.currentUser, { displayName: clean });
+        await updateProfile(auth.currentUser, { displayName: cleanName });
       }
       const batch = writeBatch(db);
       batch.update(doc(db, 'profiles', userId), {
-        fullName: clean,
+        fullName: cleanName,
+        schoolLevel: cleanLevel,
         updatedAt: serverTimestamp(),
       });
       batch.update(doc(db, 'leaderboard', userId), {
-        displayName: clean,
+        displayName: cleanName,
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
-      await this.logActivity(userId, 'PROFILE_UPDATED', 'profile', userId, `Nom de profil mis à jour : ${clean}`);
+      await this.logActivity(userId, 'AUTH', 'PROFILE_UPDATED', 'profile', userId, `Profil mis à jour : ${cleanName}`);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `profiles/${userId}`);
     }
@@ -498,7 +612,7 @@ export const dbService = {
     }
   },
 
-  // ---------------- DEMO REQUESTS & ACTIVATION ----------------
+  // ---------------- DEMO REQUESTS & ADMIN ALERT ----------------
   async submitDemoRequest(input: {
     fullName: string;
     email: string;
@@ -507,15 +621,44 @@ export const dbService = {
   }) {
     const ref = doc(collection(db, 'demoRequests'));
     const normalizedEmail = input.email.trim().toLowerCase().slice(0, 200);
+    const cleanName = input.fullName.trim().slice(0, 120);
+    const cleanSchool = input.schoolOrLevel.trim().slice(0, 120);
+    const cleanObjective = input.objective?.trim() ? input.objective.trim().slice(0, 500) : null;
+    const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const adminReviewUrl = `${appOrigin}/?admin=demo-requests`;
+
+    // Trigger notification email to reda.elhajji.43@gmail.com
+    let adminNotifiedViaServer = false;
+    try {
+      const res = await fetch('/api/email/notify-admin-demo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requestId: ref.id,
+          fullName: cleanName,
+          email: normalizedEmail,
+          schoolOrLevel: cleanSchool,
+          objective: cleanObjective || '',
+          appOrigin,
+        }),
+      });
+      const data = await res.json();
+      adminNotifiedViaServer = Boolean(data.sent);
+    } catch {
+      adminNotifiedViaServer = false;
+    }
+
     const payload = {
-      fullName: input.fullName.trim().slice(0, 120),
+      fullName: cleanName,
       email: normalizedEmail,
-      schoolOrLevel: input.schoolOrLevel.trim().slice(0, 120),
-      objective: input.objective?.trim() ? input.objective.trim().slice(0, 500) : null,
+      schoolOrLevel: cleanSchool,
+      objective: cleanObjective,
       status: 'PENDING',
       activationCode: null,
       codeExpiresAt: null,
+      demoDurationDays: 14,
       rejectionReason: null,
+      adminNotifiedAt: adminNotifiedViaServer ? Date.now() : null,
       emailSentAt: null,
       usedAt: null,
       usedByUid: null,
@@ -523,9 +666,22 @@ export const dbService = {
       reviewedAt: null,
       createdAt: serverTimestamp(),
     };
+
     try {
       await setDoc(ref, payload);
-      return ref.id;
+      return {
+        id: ref.id,
+        adminNotifiedViaServer,
+        adminReviewUrl,
+        adminMailtoHref: buildAdminDemoAlertMailto({
+          requestId: ref.id,
+          fullName: cleanName,
+          email: normalizedEmail,
+          schoolOrLevel: cleanSchool,
+          objective: cleanObjective || undefined,
+          adminReviewUrl,
+        }),
+      };
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `demoRequests/${ref.id}`);
     }
@@ -548,7 +704,9 @@ export const dbService = {
               status: data.status,
               activationCode: data.activationCode ?? null,
               codeExpiresAt: data.codeExpiresAt ?? null,
+              demoDurationDays: Number(data.demoDurationDays || 14),
               rejectionReason: data.rejectionReason ?? null,
+              adminNotifiedAt: data.adminNotifiedAt ?? null,
               emailSentAt: data.emailSentAt ?? null,
               usedAt: data.usedAt ?? null,
               usedByUid: data.usedByUid ?? null,
@@ -605,6 +763,7 @@ export const dbService = {
         status: 'APPROVED',
         activationCode,
         codeExpiresAt,
+        demoDurationDays: req.demoDurationDays || 14,
         rejectionReason: null,
         reviewedBy: adminUid,
         reviewedAt: nowMs,
@@ -612,6 +771,7 @@ export const dbService = {
       });
       await this.logActivity(
         adminUid,
+        'ADMIN',
         'DEMO_REQUEST_APPROVED',
         'demoRequests',
         req.id,
@@ -679,6 +839,7 @@ export const dbService = {
       });
       await this.logActivity(
         adminUid,
+        'ADMIN',
         'DEMO_REQUEST_REJECTED',
         'demoRequests',
         req.id,
@@ -697,24 +858,19 @@ export const dbService = {
       throw new Error('Veuillez saisir un code d’activation.');
     }
     const emailLower = profile.email.trim().toLowerCase();
-    const q = query(
-      collection(db, 'demoRequests'),
-      where('email', '==', emailLower),
-      limit(25)
-    );
+    const q = query(collection(db, 'demoRequests'), where('email', '==', emailLower), limit(25));
     let snap;
     try {
       snap = await getDocs(q);
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'demoRequests');
     }
-    const matchingDoc = snap.docs.find((d) => String(d.data().activationCode || '').toUpperCase() === code);
-    if (!matchingDoc) {
+    const reqDoc = snap.docs.find((d) => String(d.data().activationCode || '').toUpperCase() === code);
+    if (!reqDoc) {
       throw new Error(
         `Aucun code valide trouvé pour l'adresse ${emailLower}. Vérifiez l'orthographe du code ou l'adresse e-mail utilisée.`
       );
     }
-    const reqDoc = matchingDoc;
     const data = reqDoc.data();
     if (data.status !== 'APPROVED') {
       throw new Error("Ce code n'est pas au statut approuvé.");
@@ -726,7 +882,8 @@ export const dbService = {
       throw new Error('Ce code d’activation a expiré (validité de 7 jours dépassée).');
     }
 
-    const demoExpiresAt = Date.now() + 14 * 24 * 60 * 60 * 1000;
+    const durationDays = Number(data.demoDurationDays || 14);
+    const demoExpiresAt = Date.now() + durationDays * 24 * 60 * 60 * 1000;
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'demoRequests', reqDoc.id), {
@@ -743,10 +900,11 @@ export const dbService = {
       await batch.commit();
       await this.logActivity(
         profile.userId,
+        'ADMIN',
         'DEMO_CODE_ACTIVATED',
         'profile',
         profile.userId,
-        `Accès PREMIUM_DEMO activé jusqu'au ${new Date(demoExpiresAt).toLocaleDateString('fr-FR')} via ${code}`
+        `Accès PREMIUM_DEMO activé (${durationDays} j) via ${code}`
       );
       return demoExpiresAt;
     } catch (error) {
@@ -756,11 +914,7 @@ export const dbService = {
 
   // ---------------- SUBJECTS ----------------
   subscribeSubjects(userId: string, callback: (items: Subject[]) => void) {
-    const q = query(
-      collection(db, 'subjects'),
-      where('userId', '==', userId),
-      limit(100)
-    );
+    const q = query(collection(db, 'subjects'), where('userId', '==', userId), limit(100));
     return onSnapshot(
       q,
       (snap) => {
@@ -770,7 +924,9 @@ export const dbService = {
             id: d.id,
             userId: data.userId,
             name: data.name,
+            coefficient: Number(data.coefficient ?? 1),
             color: data.color,
+            targetAverage: Number(data.targetAverage ?? 15),
             weeklyGoalHours: Number(data.weeklyGoalHours || 4),
             createdAt: toMillis(data.createdAt),
           };
@@ -782,17 +938,37 @@ export const dbService = {
     );
   },
 
-  async createSubject(userId: string, input: { name: string; color: string; weeklyGoalHours: number }) {
+  async createSubject(
+    userId: string,
+    input: {
+      name: string;
+      coefficient?: number;
+      color: string;
+      targetAverage?: number;
+      weeklyGoalHours: number;
+    }
+  ) {
     const ref = doc(collection(db, 'subjects'));
+    const coefficient = Math.max(0.5, Math.min(20, Number(input.coefficient) || 1));
+    const targetAverage = Math.max(0, Math.min(20, Number(input.targetAverage ?? 15)));
     try {
       await setDoc(ref, {
         userId,
         name: input.name.trim().slice(0, 100),
+        coefficient,
         color: input.color,
+        targetAverage,
         weeklyGoalHours: Math.max(0.5, Math.min(100, Number(input.weeklyGoalHours) || 4)),
         createdAt: serverTimestamp(),
       });
-      await this.logActivity(userId, 'SUBJECT_CREATED', 'subjects', ref.id, `Matière créée : ${input.name.trim()}`);
+      await this.logActivity(
+        userId,
+        'DEVOIRS',
+        'SUBJECT_CREATED',
+        'subjects',
+        ref.id,
+        `Matière créée : ${input.name.trim()} (coeff. ${coefficient})`
+      );
       return ref.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `subjects/${ref.id}`);
@@ -802,15 +978,32 @@ export const dbService = {
   async updateSubject(
     userId: string,
     subjectId: string,
-    updates: { name: string; color: string; weeklyGoalHours: number }
+    updates: {
+      name: string;
+      coefficient: number;
+      color: string;
+      targetAverage: number;
+      weeklyGoalHours: number;
+    }
   ) {
+    const coefficient = Math.max(0.5, Math.min(20, Number(updates.coefficient) || 1));
+    const targetAverage = Math.max(0, Math.min(20, Number(updates.targetAverage ?? 15)));
     try {
       await updateDoc(doc(db, 'subjects', subjectId), {
         name: updates.name.trim().slice(0, 100),
+        coefficient,
         color: updates.color,
+        targetAverage,
         weeklyGoalHours: Math.max(0.5, Math.min(100, Number(updates.weeklyGoalHours) || 4)),
       });
-      await this.logActivity(userId, 'SUBJECT_UPDATED', 'subjects', subjectId, `Matière modifiée : ${updates.name.trim()}`);
+      await this.logActivity(
+        userId,
+        'DEVOIRS',
+        'SUBJECT_UPDATED',
+        'subjects',
+        subjectId,
+        `Matière modifiée : ${updates.name.trim()}`
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `subjects/${subjectId}`);
     }
@@ -819,19 +1012,156 @@ export const dbService = {
   async deleteSubject(userId: string, subjectId: string, name: string) {
     try {
       await deleteDoc(doc(db, 'subjects', subjectId));
-      await this.logActivity(userId, 'SUBJECT_DELETED', 'subjects', subjectId, `Matière supprimée : ${name}`);
+      await this.logActivity(userId, 'DEVOIRS', 'SUBJECT_DELETED', 'subjects', subjectId, `Matière supprimée : ${name}`);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `subjects/${subjectId}`);
     }
   },
 
+  async duplicateSubject(userId: string, sub: Subject) {
+    return this.createSubject(userId, {
+      name: `${sub.name} (copie)`.slice(0, 100),
+      coefficient: sub.coefficient,
+      color: sub.color,
+      targetAverage: sub.targetAverage,
+      weeklyGoalHours: sub.weeklyGoalHours,
+    });
+  },
+
+  // ---------------- GRADES (NOTES DE CLASSE) ----------------
+  subscribeGrades(userId: string, callback: (items: GradeEntry[]) => void) {
+    const q = query(collection(db, 'grades'), where('userId', '==', userId), limit(500));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => {
+          const data = d.data();
+          const aType = data.assessmentType;
+          return {
+            id: d.id,
+            userId: data.userId,
+            subjectId: data.subjectId,
+            title: data.title,
+            assessmentType:
+              aType === 'DM' || aType === 'TP' || aType === 'INTERRO' || aType === 'EXAM' ? aType : 'DS',
+            score: Number(data.score),
+            maxScore: Number(data.maxScore || 20),
+            coefficient: Number(data.coefficient || 1),
+            period: data.period || 'Semestre 1',
+            date: data.date || '',
+            notes: data.notes ?? null,
+            createdAt: toMillis(data.createdAt),
+          };
+        });
+        items.sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
+        callback(items);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'grades')
+    );
+  },
+
+  async createGrade(
+    profile: Profile,
+    input: {
+      subjectId: string;
+      title: string;
+      assessmentType?: AssessmentType;
+      score: number;
+      maxScore: number;
+      coefficient: number;
+      period: string;
+      date: string;
+      notes?: string | null;
+    }
+  ) {
+    const ref = doc(collection(db, 'grades'));
+    const maxScore = Math.max(1, Math.min(1000, Number(input.maxScore) || 20));
+    const score = Math.max(0, Math.min(maxScore, Number(input.score) || 0));
+    const coefficient = Math.max(0.1, Math.min(50, Number(input.coefficient) || 1));
+    try {
+      await setDoc(ref, {
+        userId: profile.userId,
+        subjectId: input.subjectId,
+        title: input.title.trim().slice(0, 140),
+        assessmentType: input.assessmentType || 'DS',
+        score,
+        maxScore,
+        coefficient,
+        period: input.period.trim().slice(0, 60) || 'Semestre 1',
+        date: input.date.trim().slice(0, 30) || todayKey(),
+        notes: input.notes?.trim() ? input.notes.trim().slice(0, 800) : null,
+        createdAt: serverTimestamp(),
+      });
+      await this.awardXpAndStreak(profile, 5, false);
+      await this.logActivity(
+        profile.userId,
+        'NOTES',
+        'GRADE_CREATED',
+        'grades',
+        ref.id,
+        `Note ajoutée : ${input.title.trim()} (${score}/${maxScore})`
+      );
+      return ref.id;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `grades/${ref.id}`);
+    }
+  },
+
+  async updateGrade(
+    userId: string,
+    gradeId: string,
+    updates: {
+      subjectId: string;
+      title: string;
+      assessmentType?: AssessmentType;
+      score: number;
+      maxScore: number;
+      coefficient: number;
+      period: string;
+      date: string;
+      notes?: string | null;
+    }
+  ) {
+    const maxScore = Math.max(1, Math.min(1000, Number(updates.maxScore) || 20));
+    const score = Math.max(0, Math.min(maxScore, Number(updates.score) || 0));
+    const coefficient = Math.max(0.1, Math.min(50, Number(updates.coefficient) || 1));
+    try {
+      await updateDoc(doc(db, 'grades', gradeId), {
+        subjectId: updates.subjectId,
+        title: updates.title.trim().slice(0, 140),
+        assessmentType: updates.assessmentType || 'DS',
+        score,
+        maxScore,
+        coefficient,
+        period: updates.period.trim().slice(0, 60) || 'Semestre 1',
+        date: updates.date.trim().slice(0, 30) || todayKey(),
+        notes: updates.notes?.trim() ? updates.notes.trim().slice(0, 800) : null,
+      });
+      await this.logActivity(
+        userId,
+        'NOTES',
+        'GRADE_UPDATED',
+        'grades',
+        gradeId,
+        `Note modifiée : ${updates.title.trim()} (${score}/${maxScore})`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `grades/${gradeId}`);
+    }
+  },
+
+  async deleteGrade(userId: string, grade: GradeEntry) {
+    try {
+      await deleteDoc(doc(db, 'grades', grade.id));
+      await this.logActivity(userId, 'NOTES', 'GRADE_DELETED', 'grades', grade.id, `Note supprimée : ${grade.title}`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `grades/${grade.id}`);
+    }
+  },
+
   // ---------------- TASKS ----------------
   subscribeTasks(userId: string, callback: (items: StudyTask[]) => void) {
-    const q = query(
-      collection(db, 'tasks'),
-      where('userId', '==', userId),
-      limit(250)
-    );
+    const q = query(collection(db, 'tasks'), where('userId', '==', userId), limit(250));
     return onSnapshot(
       q,
       (snap) => {
@@ -843,6 +1173,7 @@ export const dbService = {
             subjectId: data.subjectId ?? null,
             title: data.title,
             description: data.description ?? null,
+            type: (data.type as TaskType) || 'HOMEWORK',
             priority: data.priority,
             status: data.status,
             dueDate: data.dueDate ?? null,
@@ -864,6 +1195,7 @@ export const dbService = {
       subjectId?: string | null;
       title: string;
       description?: string | null;
+      type?: TaskType;
       priority: TaskPriority;
       status: TaskStatus;
       dueDate?: string | null;
@@ -877,6 +1209,7 @@ export const dbService = {
         subjectId: input.subjectId || null,
         title: input.title.trim().slice(0, 200),
         description: input.description?.trim() ? input.description.trim().slice(0, 1000) : null,
+        type: input.type || 'HOMEWORK',
         priority: input.priority,
         status: input.status,
         dueDate: input.dueDate || null,
@@ -884,7 +1217,7 @@ export const dbService = {
         completedAt: input.status === 'DONE' ? Date.now() : null,
         createdAt: serverTimestamp(),
       });
-      await this.logActivity(userId, 'TASK_CREATED', 'tasks', ref.id, `Tâche ajoutée : ${input.title.trim()}`);
+      await this.logActivity(userId, 'DEVOIRS', 'TASK_CREATED', 'tasks', ref.id, `Devoir/Tâche ajouté : ${input.title.trim()}`);
       return ref.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `tasks/${ref.id}`);
@@ -894,12 +1227,13 @@ export const dbService = {
   async updateTask(
     profile: Profile,
     task: StudyTask,
-    updates: Partial<Pick<StudyTask, 'subjectId' | 'title' | 'description' | 'priority' | 'status' | 'dueDate' | 'estimatedMinutes'>>
+    updates: Partial<
+      Pick<StudyTask, 'subjectId' | 'title' | 'description' | 'type' | 'priority' | 'status' | 'dueDate' | 'estimatedMinutes'>
+    >
   ) {
     const nextStatus = updates.status ?? task.status;
     const becameDone = nextStatus === 'DONE' && task.status !== 'DONE';
-    const nextCompletedAt =
-      nextStatus === 'DONE' ? task.completedAt || Date.now() : null;
+    const nextCompletedAt = nextStatus === 'DONE' ? task.completedAt || Date.now() : null;
 
     try {
       await updateDoc(doc(db, 'tasks', task.id), {
@@ -911,6 +1245,7 @@ export const dbService = {
               ? updates.description.trim().slice(0, 1000)
               : null
             : task.description,
+        type: updates.type ?? task.type ?? 'HOMEWORK',
         priority: updates.priority ?? task.priority,
         status: nextStatus,
         dueDate: updates.dueDate !== undefined ? updates.dueDate || null : task.dueDate,
@@ -925,18 +1260,20 @@ export const dbService = {
         await this.awardXpAndStreak(profile, 25, true);
         await this.logActivity(
           profile.userId,
+          'DEVOIRS',
           'TASK_COMPLETED',
           'tasks',
           task.id,
-          `Tâche terminée (+25 XP) : ${updates.title || task.title}`
+          `Terminé (+25 XP) : ${updates.title || task.title}`
         );
       } else {
         await this.logActivity(
           profile.userId,
+          'DEVOIRS',
           'TASK_UPDATED',
           'tasks',
           task.id,
-          `Tâche mise à jour : ${updates.title || task.title}`
+          `Mis à jour : ${updates.title || task.title}`
         );
       }
     } catch (error) {
@@ -947,19 +1284,135 @@ export const dbService = {
   async deleteTask(userId: string, task: StudyTask) {
     try {
       await deleteDoc(doc(db, 'tasks', task.id));
-      await this.logActivity(userId, 'TASK_DELETED', 'tasks', task.id, `Tâche supprimée : ${task.title}`);
+      await this.logActivity(userId, 'DEVOIRS', 'TASK_DELETED', 'tasks', task.id, `Supprimé : ${task.title}`);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `tasks/${task.id}`);
     }
   },
 
+  async duplicateTask(userId: string, task: StudyTask) {
+    return this.createTask(userId, {
+      subjectId: task.subjectId,
+      title: `${task.title} (copie)`.slice(0, 200),
+      description: task.description,
+      type: task.type || 'HOMEWORK',
+      priority: task.priority,
+      status: 'TODO',
+      dueDate: task.dueDate,
+      estimatedMinutes: task.estimatedMinutes,
+    });
+  },
+
+  async clearCompletedTasks(userId: string, completedTasks: StudyTask[]): Promise<number> {
+    const targets = completedTasks.filter((t) => t.status === 'DONE').slice(0, 450);
+    if (targets.length === 0) return 0;
+    try {
+      const batch = writeBatch(db);
+      targets.forEach((t) => {
+        batch.delete(doc(db, 'tasks', t.id));
+      });
+      await batch.commit();
+      await this.logActivity(
+        userId,
+        'DEVOIRS',
+        'TASKS_CLEARED_DONE',
+        'tasks',
+        null,
+        `${targets.length} tâche(s) terminée(s) nettoyée(s)`
+      );
+      return targets.length;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'tasks');
+    }
+  },
+
+  // ---------------- STUDY NOTES (FICHES DE COURS) ----------------
+  subscribeStudyNotes(userId: string, callback: (items: StudyNote[]) => void) {
+    const q = query(collection(db, 'studyNotes'), where('userId', '==', userId), limit(250));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            userId: data.userId,
+            subjectId: data.subjectId ?? null,
+            title: data.title,
+            content: data.content,
+            tags: Array.isArray(data.tags) ? data.tags : [],
+            updatedAt: toMillis(data.updatedAt),
+            createdAt: toMillis(data.createdAt),
+          };
+        });
+        items.sort((a, b) => b.updatedAt - a.updatedAt);
+        callback(items);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'studyNotes')
+    );
+  },
+
+  async createStudyNote(
+    userId: string,
+    input: { subjectId?: string | null; title: string; content: string; tags: string[] }
+  ) {
+    const ref = doc(collection(db, 'studyNotes'));
+    const cleanTags = input.tags
+      .map((t) => t.trim().slice(0, 40))
+      .filter(Boolean)
+      .slice(0, 10);
+    try {
+      await setDoc(ref, {
+        userId,
+        subjectId: input.subjectId || null,
+        title: input.title.trim().slice(0, 160),
+        content: input.content.trim().slice(0, 25000),
+        tags: cleanTags,
+        updatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+      });
+      await this.logActivity(userId, 'FICHES', 'NOTE_CREATED', 'studyNotes', ref.id, `Fiche créée : ${input.title.trim()}`);
+      return ref.id;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `studyNotes/${ref.id}`);
+    }
+  },
+
+  async updateStudyNote(
+    userId: string,
+    noteId: string,
+    updates: { subjectId?: string | null; title: string; content: string; tags: string[] }
+  ) {
+    const cleanTags = updates.tags
+      .map((t) => t.trim().slice(0, 40))
+      .filter(Boolean)
+      .slice(0, 10);
+    try {
+      await updateDoc(doc(db, 'studyNotes', noteId), {
+        subjectId: updates.subjectId || null,
+        title: updates.title.trim().slice(0, 160),
+        content: updates.content.trim().slice(0, 25000),
+        tags: cleanTags,
+        updatedAt: serverTimestamp(),
+      });
+      await this.logActivity(userId, 'FICHES', 'NOTE_UPDATED', 'studyNotes', noteId, `Fiche modifiée : ${updates.title.trim()}`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `studyNotes/${noteId}`);
+    }
+  },
+
+  async deleteStudyNote(userId: string, note: StudyNote) {
+    try {
+      await deleteDoc(doc(db, 'studyNotes', note.id));
+      await this.logActivity(userId, 'FICHES', 'NOTE_DELETED', 'studyNotes', note.id, `Fiche supprimée : ${note.title}`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `studyNotes/${note.id}`);
+    }
+  },
+
   // ---------------- FLASHCARD DECKS & CARDS ----------------
   subscribeDecks(userId: string, callback: (items: FlashcardDeck[]) => void) {
-    const q = query(
-      collection(db, 'flashcardDecks'),
-      where('userId', '==', userId),
-      limit(100)
-    );
+    const q = query(collection(db, 'flashcardDecks'), where('userId', '==', userId), limit(100));
     return onSnapshot(
       q,
       (snap) => {
@@ -991,7 +1444,7 @@ export const dbService = {
         description: input.description?.trim() ? input.description.trim().slice(0, 500) : null,
         createdAt: serverTimestamp(),
       });
-      await this.logActivity(userId, 'DECK_CREATED', 'flashcardDecks', ref.id, `Paquet créé : ${input.title.trim()}`);
+      await this.logActivity(userId, 'FICHES', 'DECK_CREATED', 'flashcardDecks', ref.id, `Paquet créé : ${input.title.trim()}`);
       return ref.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `flashcardDecks/${ref.id}`);
@@ -1001,18 +1454,14 @@ export const dbService = {
   async deleteDeck(userId: string, deck: FlashcardDeck) {
     try {
       await deleteDoc(doc(db, 'flashcardDecks', deck.id));
-      await this.logActivity(userId, 'DECK_DELETED', 'flashcardDecks', deck.id, `Paquet supprimé : ${deck.title}`);
+      await this.logActivity(userId, 'FICHES', 'DECK_DELETED', 'flashcardDecks', deck.id, `Paquet supprimé : ${deck.title}`);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `flashcardDecks/${deck.id}`);
     }
   },
 
   subscribeFlashcards(userId: string, callback: (items: Flashcard[]) => void) {
-    const q = query(
-      collection(db, 'flashcards'),
-      where('userId', '==', userId),
-      limit(500)
-    );
+    const q = query(collection(db, 'flashcards'), where('userId', '==', userId), limit(500));
     return onSnapshot(
       q,
       (snap) => {
@@ -1057,7 +1506,7 @@ export const dbService = {
         nextReviewAt: Date.now(),
         createdAt: serverTimestamp(),
       });
-      await this.logActivity(userId, 'FLASHCARD_CREATED', 'flashcards', ref.id, 'Carte ajoutée');
+      await this.logActivity(userId, 'FICHES', 'FLASHCARD_CREATED', 'flashcards', ref.id, 'Carte ajoutée');
       return ref.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `flashcards/${ref.id}`);
@@ -1075,7 +1524,7 @@ export const dbService = {
         back: input.back.trim().slice(0, 4000),
         tag: input.tag?.trim() ? input.tag.trim().slice(0, 50) : null,
       });
-      await this.logActivity(userId, 'FLASHCARD_UPDATED', 'flashcards', cardId, 'Carte modifiée');
+      await this.logActivity(userId, 'FICHES', 'FLASHCARD_UPDATED', 'flashcards', cardId, 'Carte modifiée');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `flashcards/${cardId}`);
     }
@@ -1094,19 +1543,46 @@ export const dbService = {
   async deleteFlashcard(userId: string, cardId: string) {
     try {
       await deleteDoc(doc(db, 'flashcards', cardId));
-      await this.logActivity(userId, 'FLASHCARD_DELETED', 'flashcards', cardId, 'Carte supprimée');
+      await this.logActivity(userId, 'FICHES', 'FLASHCARD_DELETED', 'flashcards', cardId, 'Carte supprimée');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `flashcards/${cardId}`);
     }
   },
 
+  async resetDeckProgress(userId: string, deck: FlashcardDeck, deckCards: Flashcard[]): Promise<number> {
+    if (deckCards.length === 0) return 0;
+    const now = Date.now();
+    try {
+      for (let i = 0; i < deckCards.length; i += 450) {
+        const chunk = deckCards.slice(i, i + 450);
+        const batch = writeBatch(db);
+        chunk.forEach((card) => {
+          batch.update(doc(db, 'flashcards', card.id), {
+            easeFactor: 2.5,
+            intervalDays: 0,
+            repetitions: 0,
+            nextReviewAt: now,
+          });
+        });
+        await batch.commit();
+      }
+      await this.logActivity(
+        userId,
+        'FICHES',
+        'DECK_PROGRESS_RESET',
+        'flashcardDecks',
+        deck.id,
+        `Progression SM-2 réinitialisée pour ${deck.title} (${deckCards.length} carte(s))`
+      );
+      return deckCards.length;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `flashcardDecks/${deck.id}`);
+    }
+  },
+
   // ---------------- STUDY SESSIONS ----------------
   subscribeStudySessions(userId: string, callback: (items: StudySession[]) => void) {
-    const q = query(
-      collection(db, 'studySessions'),
-      where('userId', '==', userId),
-      limit(400)
-    );
+    const q = query(collection(db, 'studySessions'), where('userId', '==', userId), limit(400));
     return onSnapshot(
       q,
       (snap) => {
@@ -1116,6 +1592,7 @@ export const dbService = {
             id: d.id,
             userId: data.userId,
             subjectId: data.subjectId ?? null,
+            chapterLabel: data.chapterLabel ?? null,
             durationMinutes: Number(data.durationMinutes || 0),
             mode: data.mode,
             startedAt: Number(data.startedAt),
@@ -1135,6 +1612,7 @@ export const dbService = {
     profile: Profile,
     input: {
       subjectId?: string | null;
+      chapterLabel?: string | null;
       durationMinutes: number;
       mode: StudySessionMode;
       startedAt: number;
@@ -1143,11 +1621,13 @@ export const dbService = {
   ) {
     const duration = Math.max(1, Math.min(600, Math.round(input.durationMinutes)));
     const xpEarned = Math.max(10, duration * 2);
+    const cleanChapter = input.chapterLabel?.trim() ? input.chapterLabel.trim().slice(0, 140) : null;
     const ref = doc(collection(db, 'studySessions'));
     try {
       await setDoc(ref, {
         userId: profile.userId,
         subjectId: input.subjectId || null,
+        chapterLabel: cleanChapter,
         durationMinutes: duration,
         mode: input.mode,
         startedAt: input.startedAt,
@@ -1158,10 +1638,11 @@ export const dbService = {
       await this.awardXpAndStreak(profile, xpEarned, true);
       await this.logActivity(
         profile.userId,
+        'FOCUS',
         'STUDY_SESSION_COMPLETED',
         'studySessions',
         ref.id,
-        `Session ${input.mode} terminée (${duration} min, +${xpEarned} XP)`
+        `Session ${input.mode} terminée (${duration} min, +${xpEarned} XP)${cleanChapter ? ` — ${cleanChapter}` : ''}`
       );
       return xpEarned;
     } catch (error) {
@@ -1172,7 +1653,6 @@ export const dbService = {
   // ---------------- TEMPLATES & CLONING ----------------
   subscribeTemplates(profile: Profile, callback: (items: StudyTemplate[]) => void) {
     const isMod = profile.role === 'MODERATOR' || profile.role === 'ADMIN';
-    // Public approved templates OR authored by user OR all if moderator/admin
     const q = isMod
       ? query(collection(db, 'templates'), orderBy('createdAt', 'desc'), limit(100))
       : query(
@@ -1214,8 +1694,8 @@ export const dbService = {
       category: string;
       description: string;
       isPublic: boolean;
-      subjectPreset: { name: string; color: string; weeklyGoalHours: number };
-      tasksPreset: Array<{ title: string; priority: TaskPriority; estimatedMinutes: number; description?: string }>;
+      subjectPreset: { name: string; color: string; weeklyGoalHours: number; coefficient?: number; targetAverage?: number };
+      tasksPreset: Array<{ title: string; type?: TaskType; priority: TaskPriority; estimatedMinutes: number; description?: string }>;
     }
   ) {
     const ref = doc(collection(db, 'templates'));
@@ -1236,6 +1716,7 @@ export const dbService = {
       });
       await this.logActivity(
         profile.userId,
+        'DEVOIRS',
         'TEMPLATE_CREATED',
         'templates',
         ref.id,
@@ -1260,6 +1741,7 @@ export const dbService = {
       });
       await this.logActivity(
         moderatorUid,
+        'ADMIN',
         'TEMPLATE_MODERATED',
         'templates',
         templateId,
@@ -1276,7 +1758,9 @@ export const dbService = {
     batch.set(subjectRef, {
       userId,
       name: tpl.subjectPreset.name.slice(0, 100),
-      color: tpl.subjectPreset.color || '#4F46E5',
+      coefficient: Math.max(0.5, Math.min(20, Number(tpl.subjectPreset.coefficient || 1))),
+      color: tpl.subjectPreset.color || '#C96442',
+      targetAverage: Math.max(0, Math.min(20, Number(tpl.subjectPreset.targetAverage ?? 15))),
       weeklyGoalHours: Number(tpl.subjectPreset.weeklyGoalHours || 5),
       createdAt: serverTimestamp(),
     });
@@ -1287,6 +1771,7 @@ export const dbService = {
         subjectId: subjectRef.id,
         title: t.title.slice(0, 200),
         description: t.description ? t.description.slice(0, 1000) : null,
+        type: t.type || 'REVISION',
         priority: t.priority || 'MEDIUM',
         status: 'TODO',
         dueDate: null,
@@ -1299,10 +1784,11 @@ export const dbService = {
       await batch.commit();
       await this.logActivity(
         userId,
+        'DEVOIRS',
         'TEMPLATE_CLONED',
         'templates',
         tpl.id,
-        `Template cloné (${tpl.tasksPreset.length} tâches) : ${tpl.title}`
+        `Modèle cloné (${tpl.tasksPreset.length} tâches) : ${tpl.title}`
       );
       return subjectRef.id;
     } catch (error) {
@@ -1316,42 +1802,43 @@ export const dbService = {
       title: string;
       category: string;
       description: string;
-      subjectPreset: { name: string; color: string; weeklyGoalHours: number };
-      tasksPreset: Array<{ title: string; priority: TaskPriority; estimatedMinutes: number }>;
+      subjectPreset: { name: string; color: string; weeklyGoalHours: number; coefficient: number; targetAverage: number };
+      tasksPreset: Array<{ title: string; type: TaskType; priority: TaskPriority; estimatedMinutes: number }>;
     }> = [
       {
-        title: 'Préparation Partiel / Examen Final',
+        title: 'Préparer un DS en 5 jours',
         category: 'Méthodologie',
-        description: 'Plan structuré sur 5 étapes : inventaire du cours, fiches, annales et révision espacée.',
-        subjectPreset: { name: 'Révisions Examen', color: '#4F46E5', weeklyGoalHours: 8 },
+        description: 'Plan progressif sur 5 jours : synthèse de cours, exercices types, annales chronométrées et fiches.',
+        subjectPreset: { name: 'Préparation DS', color: '#C96442', weeklyGoalHours: 6, coefficient: 2, targetAverage: 15 },
         tasksPreset: [
-          { title: 'Cartographier tous les chapitres au programme', priority: 'HIGH', estimatedMinutes: 45 },
-          { title: 'Rédiger les fiches de synthèse des notions clés', priority: 'HIGH', estimatedMinutes: 90 },
-          { title: 'Résoudre deux sujets d’annales en conditions réelles', priority: 'MEDIUM', estimatedMinutes: 120 },
-          { title: 'Corriger les erreurs et créer un paquet de flashcards', priority: 'MEDIUM', estimatedMinutes: 45 },
+          { title: 'Jour 1 : Relire le cours et lister les notions clés', type: 'REVISION', priority: 'HIGH', estimatedMinutes: 45 },
+          { title: 'Jour 2 : Rédiger la fiche de formules et théorèmes', type: 'REVISION', priority: 'HIGH', estimatedMinutes: 60 },
+          { title: 'Jour 3 : Refaire les TD et exercices corrigés', type: 'HOMEWORK', priority: 'MEDIUM', estimatedMinutes: 90 },
+          { title: 'Jour 4 : Faire un sujet type en conditions d’examen', type: 'EXAM', priority: 'HIGH', estimatedMinutes: 90 },
+          { title: 'Jour 5 : Réviser les points d’erreur sur flashcards', type: 'REVISION', priority: 'MEDIUM', estimatedMinutes: 30 },
         ],
       },
       {
-        title: 'Mémoire & Projet de Recherche',
-        category: 'Rédaction académique',
-        description: 'Cadre complet de la revue bibliographique jusqu’à la relecture finale.',
-        subjectPreset: { name: 'Projet de Recherche', color: '#0F766E', weeklyGoalHours: 6 },
+        title: 'Semaine de révision d’examens',
+        category: 'Examens',
+        description: 'Organisation complète d’une semaine intensive de partiels ou concours blancs.',
+        subjectPreset: { name: 'Session Examens', color: '#0F766E', weeklyGoalHours: 12, coefficient: 3, targetAverage: 14 },
         tasksPreset: [
-          { title: 'Définir la problématique et 3 hypothèses', priority: 'HIGH', estimatedMinutes: 60 },
-          { title: 'Compiler et ficher 10 références académiques', priority: 'HIGH', estimatedMinutes: 120 },
-          { title: 'Rédiger le plan détaillé section par section', priority: 'MEDIUM', estimatedMinutes: 60 },
-          { title: 'Relire la mise en forme et les citations', priority: 'LOW', estimatedMinutes: 45 },
+          { title: 'Cartographier tous les chapitres par priorité', type: 'REVISION', priority: 'HIGH', estimatedMinutes: 45 },
+          { title: 'Résoudre deux sujets d’annales corrigés', type: 'EXAM', priority: 'HIGH', estimatedMinutes: 120 },
+          { title: 'Session intensive de flashcards SRS', type: 'REVISION', priority: 'MEDIUM', estimatedMinutes: 45 },
+          { title: 'Vérifier les attendus méthodologiques et le barème', type: 'EXAM', priority: 'LOW', estimatedMinutes: 30 },
         ],
       },
       {
-        title: 'Module Algorithmique & Structures de Données',
-        category: 'Informatique',
-        description: 'Série d’exercices progressifs et implémentations de référence.',
-        subjectPreset: { name: 'Algorithmique', color: '#0369A1', weeklyGoalHours: 6 },
+        title: 'Fiche de chapitre complète',
+        category: 'Synthèse',
+        description: 'Routine rapide pour transformer un nouveau chapitre en fiche de cours et jeu de cartes.',
+        subjectPreset: { name: 'Cours & Synthèse', color: '#0369A1', weeklyGoalHours: 4, coefficient: 1, targetAverage: 15 },
         tasksPreset: [
-          { title: 'Revoir les complexités temporelles et spatiales', priority: 'HIGH', estimatedMinutes: 45 },
-          { title: 'Implémenter arbres binaires et parcours BFS/DFS', priority: 'HIGH', estimatedMinutes: 90 },
-          { title: 'Résoudre 5 problèmes de programmation dynamique', priority: 'MEDIUM', estimatedMinutes: 120 },
+          { title: 'Extraire définitions, formules et exemples du chapitre', type: 'REVISION', priority: 'MEDIUM', estimatedMinutes: 45 },
+          { title: 'Rédiger la fiche structurée dans Fiches de cours', type: 'PROJECT', priority: 'MEDIUM', estimatedMinutes: 45 },
+          { title: 'Créer 10 flashcards questions-réponses', type: 'REVISION', priority: 'LOW', estimatedMinutes: 30 },
         ],
       },
     ];
@@ -1388,11 +1875,7 @@ export const dbService = {
 
   // ---------------- ACTIVITY LOGS ----------------
   subscribeActivityLogs(userId: string, callback: (items: ActivityLog[]) => void) {
-    const q = query(
-      collection(db, 'activityLogs'),
-      where('userId', '==', userId),
-      limit(150)
-    );
+    const q = query(collection(db, 'activityLogs'), where('userId', '==', userId), limit(150));
     return onSnapshot(
       q,
       (snap) => {
@@ -1401,6 +1884,7 @@ export const dbService = {
           return {
             id: d.id,
             userId: data.userId,
+            category: data.category || data.entityType || 'SYSTEME',
             action: data.action,
             entityType: data.entityType,
             entityId: data.entityId ?? null,
@@ -1417,6 +1901,7 @@ export const dbService = {
 
   async logActivity(
     userId: string,
+    category: string,
     action: string,
     entityType: string,
     entityId: string | null,
@@ -1426,6 +1911,7 @@ export const dbService = {
     try {
       await setDoc(ref, {
         userId,
+        category: category.slice(0, 50),
         action: action.slice(0, 80),
         entityType: entityType.slice(0, 50),
         entityId: entityId ? entityId.slice(0, 128) : null,
@@ -1433,17 +1919,13 @@ export const dbService = {
         createdAt: serverTimestamp(),
       });
     } catch {
-      // Non-blocking audit log failure shouldn't crash primary operation
+      // non-blocking
     }
   },
 
   // ---------------- BACKUPS & EXPORT / IMPORT ----------------
   subscribeBackups(userId: string, callback: (items: BackupRecord[]) => void) {
-    const q = query(
-      collection(db, 'backups'),
-      where('userId', '==', userId),
-      limit(30)
-    );
+    const q = query(collection(db, 'backups'), where('userId', '==', userId), limit(30));
     return onSnapshot(
       q,
       (snap) => {
@@ -1453,7 +1935,15 @@ export const dbService = {
             id: d.id,
             userId: data.userId,
             label: data.label,
-            counts: data.counts,
+            counts: {
+              subjects: Number(data.counts?.subjects || 0),
+              grades: Number(data.counts?.grades || 0),
+              tasks: Number(data.counts?.tasks || 0),
+              notes: Number(data.counts?.notes || 0),
+              decks: Number(data.counts?.decks || 0),
+              flashcards: Number(data.counts?.flashcards || 0),
+              sessions: Number(data.counts?.sessions || 0),
+            },
             snapshot: data.snapshot,
             createdAt: toMillis(data.createdAt),
           };
@@ -1466,29 +1956,37 @@ export const dbService = {
   },
 
   async createBackupSnapshot(
-    userId: string,
+    profileOrUserId: Profile | string,
     label: string,
     data: {
       subjects: Subject[];
+      grades: GradeEntry[];
       tasks: StudyTask[];
+      notes: StudyNote[];
       decks: FlashcardDeck[];
       flashcards: Flashcard[];
       sessions: StudySession[];
+      existingCount?: number;
     }
   ) {
+    const userId = typeof profileOrUserId === 'string' ? profileOrUserId : profileOrUserId.userId;
     const ref = doc(collection(db, 'backups'));
     const snapshot = {
-      version: 1,
+      version: 2,
       exportedAt: Date.now(),
       subjects: data.subjects.slice(0, 100).map(({ userId: _u, ...rest }) => rest),
+      grades: data.grades.slice(0, 300).map(({ userId: _u, ...rest }) => rest),
       tasks: data.tasks.slice(0, 250).map(({ userId: _u, ...rest }) => rest),
+      studyNotes: data.notes.slice(0, 150).map(({ userId: _u, ...rest }) => rest),
       flashcardDecks: data.decks.slice(0, 100).map(({ userId: _u, ...rest }) => rest),
       flashcards: data.flashcards.slice(0, 500).map(({ userId: _u, ...rest }) => rest),
       studySessions: data.sessions.slice(0, 400).map(({ userId: _u, ...rest }) => rest),
     };
     const counts = {
       subjects: snapshot.subjects.length,
+      grades: snapshot.grades.length,
       tasks: snapshot.tasks.length,
+      notes: snapshot.studyNotes.length,
       decks: snapshot.flashcardDecks.length,
       flashcards: snapshot.flashcards.length,
       sessions: snapshot.studySessions.length,
@@ -1501,24 +1999,32 @@ export const dbService = {
         snapshot,
         createdAt: serverTimestamp(),
       });
-      await this.logActivity(userId, 'BACKUP_CREATED', 'backups', ref.id, `Instantané créé : ${label}`);
+      await this.logActivity(userId, 'SAUVEGARDE', 'BACKUP_CREATED', 'backups', ref.id, `Instantané créé : ${label}`);
       return ref.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `backups/${ref.id}`);
     }
   },
 
-  async restoreWorkspaceSnapshot(
-    userId: string,
-    rawSnapshot: BackupRecord['snapshot']
-  ) {
+  async deleteBackupSnapshot(userId: string, backupId: string) {
+    try {
+      await deleteDoc(doc(db, 'backups', backupId));
+      await this.logActivity(userId, 'SAUVEGARDE', 'BACKUP_DELETED', 'backups', backupId, 'Instantané supprimé');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `backups/${backupId}`);
+    }
+  },
+
+  async restoreWorkspaceSnapshot(userId: string, rawSnapshot: BackupRecord['snapshot']) {
     if (!rawSnapshot || typeof rawSnapshot !== 'object') {
       throw new Error('Format de sauvegarde invalide.');
     }
-    const subjects = Array.isArray(rawSnapshot.subjects) ? rawSnapshot.subjects.slice(0, 50) : [];
-    const tasks = Array.isArray(rawSnapshot.tasks) ? rawSnapshot.tasks.slice(0, 150) : [];
-    const decks = Array.isArray(rawSnapshot.flashcardDecks) ? rawSnapshot.flashcardDecks.slice(0, 50) : [];
-    const cards = Array.isArray(rawSnapshot.flashcards) ? rawSnapshot.flashcards.slice(0, 200) : [];
+    const subjects = Array.isArray(rawSnapshot.subjects) ? rawSnapshot.subjects.slice(0, 40) : [];
+    const grades = Array.isArray(rawSnapshot.grades) ? rawSnapshot.grades.slice(0, 120) : [];
+    const tasks = Array.isArray(rawSnapshot.tasks) ? rawSnapshot.tasks.slice(0, 120) : [];
+    const notes = Array.isArray(rawSnapshot.studyNotes) ? rawSnapshot.studyNotes.slice(0, 60) : [];
+    const decks = Array.isArray(rawSnapshot.flashcardDecks) ? rawSnapshot.flashcardDecks.slice(0, 40) : [];
+    const cards = Array.isArray(rawSnapshot.flashcards) ? rawSnapshot.flashcards.slice(0, 120) : [];
 
     const subjectIdMap = new Map<string, string>();
     const deckIdMap = new Map<string, string>();
@@ -1531,8 +2037,31 @@ export const dbService = {
       batch.set(newRef, {
         userId,
         name: String(s.name).slice(0, 100),
-        color: typeof s.color === 'string' ? s.color.slice(0, 20) : '#4F46E5',
+        coefficient: Math.max(0.5, Math.min(20, Number(s.coefficient) || 1)),
+        color: typeof s.color === 'string' ? s.color.slice(0, 20) : '#C96442',
+        targetAverage: Math.max(0, Math.min(20, Number(s.targetAverage ?? 15))),
         weeklyGoalHours: Number(s.weeklyGoalHours) || 4,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    for (const g of grades) {
+      if (!g || typeof g.title !== 'string' || !g.subjectId) continue;
+      const mappedSubjectId = subjectIdMap.get(g.subjectId);
+      if (!mappedSubjectId) continue;
+      const newRef = doc(collection(db, 'grades'));
+      const maxScore = Math.max(1, Math.min(1000, Number(g.maxScore) || 20));
+      const score = Math.max(0, Math.min(maxScore, Number(g.score) || 0));
+      batch.set(newRef, {
+        userId,
+        subjectId: mappedSubjectId,
+        title: String(g.title).slice(0, 140),
+        score,
+        maxScore,
+        coefficient: Math.max(0.1, Math.min(50, Number(g.coefficient) || 1)),
+        period: String(g.period || 'Semestre 1').slice(0, 60),
+        date: String(g.date || todayKey()).slice(0, 30),
+        notes: g.notes ? String(g.notes).slice(0, 800) : null,
         createdAt: serverTimestamp(),
       });
     }
@@ -1546,6 +2075,8 @@ export const dbService = {
         subjectId: mappedSubjectId,
         title: String(t.title).slice(0, 200),
         description: t.description ? String(t.description).slice(0, 1000) : null,
+        type:
+          t.type === 'EXAM' || t.type === 'REVISION' || t.type === 'PROJECT' ? t.type : 'HOMEWORK',
         priority: t.priority === 'HIGH' || t.priority === 'LOW' ? t.priority : 'MEDIUM',
         status:
           t.status === 'IN_PROGRESS' || t.status === 'REVIEW' || t.status === 'DONE'
@@ -1554,6 +2085,24 @@ export const dbService = {
         dueDate: typeof t.dueDate === 'string' ? t.dueDate.slice(0, 40) : null,
         estimatedMinutes: Math.max(0, Math.min(1440, Number(t.estimatedMinutes) || 30)),
         completedAt: typeof t.completedAt === 'number' ? t.completedAt : null,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    for (const n of notes) {
+      if (!n || typeof n.title !== 'string' || typeof n.content !== 'string') continue;
+      const newRef = doc(collection(db, 'studyNotes'));
+      const mappedSubjectId = n.subjectId ? subjectIdMap.get(n.subjectId) || null : null;
+      const cleanTags = Array.isArray(n.tags)
+        ? n.tags.map((tag) => String(tag).trim().slice(0, 40)).filter(Boolean).slice(0, 10)
+        : [];
+      batch.set(newRef, {
+        userId,
+        subjectId: mappedSubjectId,
+        title: String(n.title).slice(0, 160),
+        content: String(n.content).slice(0, 25000),
+        tags: cleanTags,
+        updatedAt: serverTimestamp(),
         createdAt: serverTimestamp(),
       });
     }
@@ -1595,10 +2144,11 @@ export const dbService = {
       await batch.commit();
       await this.logActivity(
         userId,
+        'SAUVEGARDE',
         'BACKUP_RESTORED',
         'backups',
         null,
-        `Restauration importée (${subjects.length} matières, ${tasks.length} tâches, ${decks.length} paquets)`
+        `Restauration (${subjects.length} matières, ${grades.length} notes, ${tasks.length} tâches, ${notes.length} fiches)`
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'backups');
@@ -1627,6 +2177,7 @@ export const dbService = {
       });
       await this.logActivity(
         adminUid,
+        'ADMIN',
         'ADMIN_PROFILE_UPDATED',
         'profiles',
         targetUserId,
@@ -1634,6 +2185,231 @@ export const dbService = {
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `profiles/${targetUserId}`);
+    }
+  },
+
+  // ---------------- SCHEDULE BATCH APPLICATION ----------------
+  async applyScheduleToTasks(userId: string, blocks: ScheduleBlock[]) {
+    const batch = writeBatch(db);
+    const selected = blocks.slice(0, 25);
+    selected.forEach((b) => {
+      const ref = doc(collection(db, 'tasks'));
+      batch.set(ref, {
+        userId,
+        subjectId: b.subjectId || null,
+        title: `${b.title} (${b.startTime})`.slice(0, 200),
+        description: b.rationale ? b.rationale.slice(0, 1000) : null,
+        type: b.taskType || 'REVISION',
+        priority: b.priority || 'MEDIUM',
+        status: 'TODO',
+        dueDate: b.date,
+        estimatedMinutes: Math.max(15, Math.min(240, b.durationMinutes)),
+        completedAt: null,
+        createdAt: serverTimestamp(),
+      });
+    });
+    try {
+      await batch.commit();
+      await this.logActivity(
+        userId,
+        'PLANNING',
+        'SCHEDULE_APPLIED',
+        'tasks',
+        null,
+        `Planning appliqué : ${selected.length} bloc(s) ajouté(s) aux tâches`
+      );
+      return selected.length;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'tasks');
+    }
+  },
+
+  // ---------------- MOROCCO PAYMENTS (MAD) ----------------
+  mapPayment(id: string, data: Record<string, any>): PaymentRecord {
+    return {
+      id,
+      userId: data.userId,
+      userEmail: data.userEmail,
+      fullName: data.fullName,
+      planType: 'PREMIUM',
+      billingCycle: data.billingCycle === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY',
+      amountMad: Number(data.amountMad || 49),
+      paymentMethod: data.paymentMethod,
+      orderReference: data.orderReference,
+      proofReference: data.proofReference ?? null,
+      status: data.status,
+      receiptNumber: data.receiptNumber ?? null,
+      rejectionReason: data.rejectionReason ?? null,
+      createdAt: toMillis(data.createdAt),
+      validatedAt: data.validatedAt ?? null,
+      validatedBy: data.validatedBy ?? null,
+    };
+  },
+
+  subscribeUserPayments(userId: string, callback: (items: PaymentRecord[]) => void) {
+    const q = query(collection(db, 'payments'), where('userId', '==', userId), limit(50));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => this.mapPayment(d.id, d.data()));
+        items.sort((a, b) => b.createdAt - a.createdAt);
+        callback(items);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
+    );
+  },
+
+  subscribeAllPayments(callback: (items: PaymentRecord[]) => void) {
+    const q = query(collection(db, 'payments'), orderBy('createdAt', 'desc'), limit(150));
+    return onSnapshot(
+      q,
+      (snap) => {
+        callback(snap.docs.map((d) => this.mapPayment(d.id, d.data())));
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
+    );
+  },
+
+  async createPaymentOrder(
+    profile: Profile,
+    input: {
+      billingCycle: SubscriptionCycle;
+      paymentMethod: PaymentMethod;
+      proofReference?: string;
+    }
+  ) {
+    const ref = doc(collection(db, 'payments'));
+    const amountMad = input.billingCycle === 'ANNUAL' ? 390 : 49;
+    const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const bytes = new Uint8Array(2);
+    crypto.getRandomValues(bytes);
+    const suffix = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    const orderReference = `EVO-MA-${dateStamp}-${suffix}`;
+    const cleanProof = input.proofReference?.trim() ? input.proofReference.trim().slice(0, 300) : null;
+
+    try {
+      await setDoc(ref, {
+        userId: profile.userId,
+        userEmail: profile.email,
+        fullName: profile.fullName,
+        planType: 'PREMIUM',
+        billingCycle: input.billingCycle,
+        amountMad,
+        paymentMethod: input.paymentMethod,
+        orderReference,
+        proofReference: cleanProof,
+        status: 'PENDING_VERIFICATION',
+        receiptNumber: null,
+        rejectionReason: null,
+        createdAt: serverTimestamp(),
+        validatedAt: null,
+        validatedBy: null,
+      });
+      await this.logActivity(
+        profile.userId,
+        'PAIEMENT',
+        'PAYMENT_ORDER_CREATED',
+        'payments',
+        ref.id,
+        `Commande ${orderReference} (${amountMad} MAD — ${input.paymentMethod})`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `payments/${ref.id}`);
+    }
+
+    let adminNotifiedViaServer = false;
+    const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (idToken) {
+        const res = await fetch('/api/email/notify-admin-payment', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            orderReference,
+            billingCycle: input.billingCycle,
+            amountMad,
+            paymentMethod: input.paymentMethod,
+            proofReference: cleanProof || 'En attente de justificatif',
+            fullName: profile.fullName,
+            appOrigin,
+          }),
+        });
+        const data = await res.json();
+        adminNotifiedViaServer = Boolean(data.sent);
+      }
+    } catch {
+      adminNotifiedViaServer = false;
+    }
+
+    const mailtoHref = `mailto:${encodeURIComponent(BOOTSTRAP_ADMIN_EMAIL)}?subject=${encodeURIComponent(
+      `EVO STUDY — Validation paiement ${orderReference} (${amountMad} MAD)`
+    )}&body=${encodeURIComponent(
+      `Bonjour,\n\nJe viens de soumettre la commande ${orderReference} (${amountMad} MAD, ${input.paymentMethod}).\nCompte : ${profile.email}\nRéférence justificatif : ${cleanProof || 'À préciser'}\n`
+    )}`;
+
+    return {
+      id: ref.id,
+      orderReference,
+      amountMad,
+      adminNotifiedViaServer,
+      mailtoHref,
+    };
+  },
+
+  async validatePaymentOrder(adminUid: string, payment: PaymentRecord) {
+    const receiptNumber = `REC-${payment.orderReference}`;
+    const nowMs = Date.now();
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'payments', payment.id), {
+        status: 'PAID',
+        receiptNumber,
+        rejectionReason: null,
+        validatedAt: nowMs,
+        validatedBy: adminUid,
+      });
+      batch.update(doc(db, 'profiles', payment.userId), {
+        plan: 'PREMIUM',
+        subscriptionCycle: payment.billingCycle,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      await this.logActivity(
+        adminUid,
+        'ADMIN',
+        'PAYMENT_VALIDATED',
+        'payments',
+        payment.id,
+        `Paiement validé (${receiptNumber}) — ${payment.userEmail} passé en PREMIUM (${payment.billingCycle})`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `payments/${payment.id}`);
+    }
+  },
+
+  async rejectPaymentOrder(adminUid: string, payment: PaymentRecord, reason: string) {
+    const cleanReason = reason.trim().slice(0, 300) || 'Justificatif non conforme ou non reçu.';
+    try {
+      await updateDoc(doc(db, 'payments', payment.id), {
+        status: 'REJECTED',
+        rejectionReason: cleanReason,
+        validatedAt: Date.now(),
+        validatedBy: adminUid,
+      });
+      await this.logActivity(
+        adminUid,
+        'ADMIN',
+        'PAYMENT_REJECTED',
+        'payments',
+        payment.id,
+        `Paiement refusé (${payment.orderReference}) : ${cleanReason}`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `payments/${payment.id}`);
     }
   },
 };

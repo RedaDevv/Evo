@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   LayoutDashboard,
+  GraduationCap,
   FolderKanban,
   Layers,
   BarChart3,
   Trophy,
   History,
   Settings,
+  ShieldCheck,
   Search,
   Sun,
   Moon,
@@ -21,18 +23,24 @@ import {
   AlertCircle,
   CheckCircle2,
   Loader2,
+  CalendarClock,
+  Palette,
+  CreditCard,
 } from 'lucide-react';
 import { auth, isFirebaseConfigured } from './firebase';
 import { dbService } from './services/database';
-import { handleSpotifyCallback } from './spotify';
+import { isPremiumActive, mergeCustomization } from './services/planFeatures';
 import {
   ActivityLog,
   BackupRecord,
   DemoRequest,
   Flashcard,
   FlashcardDeck,
+  GradeEntry,
   LeaderboardEntry,
+  PaymentRecord,
   Profile,
+  StudyNote,
   StudySession,
   StudyTask,
   StudyTemplate,
@@ -43,23 +51,43 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConfigErrorScreen } from './components/Auth/ConfigErrorScreen';
 import { AuthScreen } from './components/Auth/AuthScreen';
+import { DemoRequestModal } from './components/Auth/DemoRequestModal';
 import { CommandPalette } from './components/CommandPalette';
 import { DashboardView } from './components/DashboardView';
+import { GradesView } from './components/GradesView';
 import { ProjectsView } from './components/ProjectsView';
 import { FlashcardsView } from './components/FlashcardsView';
+import { PlanningView } from './components/PlanningView';
 import { StatsView } from './components/StatsView';
 import { LeaderboardView } from './components/LeaderboardView';
 import { HistoryView } from './components/HistoryView';
+import { CustomizationView } from './components/CustomizationView';
+import { BillingView } from './components/BillingView';
+import { PrintableReportModal } from './components/PrintableReportModal';
 import { SettingsView } from './components/SettingsView';
+import { MusicPlayerProvider } from './components/Focus/MusicPlayerContext';
+import { MiniMusicPlayer } from './components/Focus/MiniMusicPlayer';
 
-const NAV_ITEMS: Array<{ id: WorkspaceView; label: string; icon: React.ComponentType<{ size?: number; className?: string }> }> = [
+interface NavItem {
+  id: WorkspaceView;
+  label: string;
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+  adminOnly?: boolean;
+}
+
+const BASE_NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
-  { id: 'projects', label: 'Projets & Matières', icon: FolderKanban },
-  { id: 'flashcards', label: 'Flashcards', icon: Layers },
+  { id: 'grades', label: 'Notes & Moyennes', icon: GraduationCap },
+  { id: 'projects', label: 'Devoirs & Matières', icon: FolderKanban },
+  { id: 'planning', label: 'Planning Algo & IA', icon: CalendarClock },
+  { id: 'flashcards', label: 'Fiches & Flashcards', icon: Layers },
   { id: 'stats', label: 'Statistiques', icon: BarChart3 },
   { id: 'leaderboard', label: 'Classement', icon: Trophy },
   { id: 'history', label: 'Historique & Backups', icon: History },
-  { id: 'settings', label: 'Paramètres & Rôles', icon: Settings },
+  { id: 'customization', label: 'Personnalisation', icon: Palette },
+  { id: 'billing', label: 'Soutien libre (MAD)', icon: CreditCard },
+  { id: 'settings', label: 'Paramètres', icon: Settings },
+  { id: 'admin', label: 'Administration', icon: ShieldCheck, adminOnly: true },
 ];
 
 const ROLE_LABELS: Record<Profile['role'], string> = {
@@ -74,6 +102,9 @@ function formatDemoRemaining(expiresAt: number | null): string | null {
   return `J-${diffDays}`;
 }
 
+const DEFAULT_THEME: string = 'anthropic-light';
+const THEME_STORAGE_KEY = 'evo_theme_anthropic_v1';
+
 export const App: React.FC = () => {
   if (!isFirebaseConfigured || !auth) {
     return <ConfigErrorScreen />;
@@ -81,8 +112,10 @@ export const App: React.FC = () => {
 
   const [theme, setTheme] = useState<ThemePreference>(() => {
     try {
-      const saved = localStorage.getItem('evo_theme');
-      return saved === 'dark' ? 'dark' : 'light';
+      localStorage.removeItem('evo_theme');
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'dark') return 'dark';
+      return DEFAULT_THEME === 'dark' ? 'dark' : 'light';
     } catch {
       return 'light';
     }
@@ -100,7 +133,9 @@ export const App: React.FC = () => {
 
   // Domain state synced from Firestore
   const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [grades, setGrades] = useState<GradeEntry[]>([]);
   const [tasks, setTasks] = useState<StudyTask[]>([]);
+  const [notes, setNotes] = useState<StudyNote[]>([]);
   const [decks, setDecks] = useState<FlashcardDeck[]>([]);
   const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
   const [sessions, setSessions] = useState<StudySession[]>([]);
@@ -109,11 +144,18 @@ export const App: React.FC = () => {
   const [backups, setBackups] = useState<BackupRecord[]>([]);
   const [templates, setTemplates] = useState<StudyTemplate[]>([]);
   const [demoRequests, setDemoRequests] = useState<DemoRequest[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
 
   // Cross-view triggers & filters
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState('');
+  const [newGradeSignal, setNewGradeSignal] = useState(0);
   const [newTaskSignal, setNewTaskSignal] = useState(0);
+  const [newNoteSignal, setNewNoteSignal] = useState(0);
   const [startTimerSignal, setStartTimerSignal] = useState(0);
+  const [catchUpPlanningOpen, setCatchUpPlanningOpen] = useState(false);
+  const [initialAdminTab, setInitialAdminTab] = useState<'demo' | 'payments' | 'rbac'>('demo');
+  const [demoModalOpen, setDemoModalOpen] = useState(false);
+  const [printableReportOpen, setPrintableReportOpen] = useState(false);
 
   // Banners & verification feedback
   const [connectionWarning, setConnectionWarning] = useState<string | null>(null);
@@ -130,15 +172,28 @@ export const App: React.FC = () => {
     window.setTimeout(() => setBanner(null), 6000);
   }, []);
 
-  // Apply Tailwind dark class cleanly
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     try {
-      localStorage.setItem('evo_theme', theme);
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
-      // ignore storage quota errors
+      // ignore
     }
   }, [theme]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (profile && isPremiumActive(profile)) {
+      const custom = mergeCustomization(profile.customization);
+      root.setAttribute('data-accent', custom.accentPalette);
+      root.setAttribute('data-density', custom.density);
+      root.setAttribute('data-radius', custom.cardRadius);
+    } else {
+      root.setAttribute('data-accent', 'claude');
+      root.setAttribute('data-density', 'standard');
+      root.setAttribute('data-radius', 'standard');
+    }
+  }, [profile]);
 
   const handleToggleTheme = useCallback(async () => {
     const next: ThemePreference = theme === 'dark' ? 'light' : 'dark';
@@ -152,7 +207,6 @@ export const App: React.FC = () => {
     }
   }, [theme, profile]);
 
-  // Global Ctrl+K / Cmd+K shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -165,18 +219,6 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [profile]);
-
-  // Listen for Spotify OAuth popup postMessage
-  useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'SPOTIFY_AUTH_SUCCESS') {
-        setActiveView('dashboard');
-        showBanner('ok', 'Compte Spotify connecté avec succès.');
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [showBanner]);
 
   // Auth listener & DB connectivity check
   useEffect(() => {
@@ -191,7 +233,9 @@ export const App: React.FC = () => {
       if (!user) {
         setProfile(null);
         setSubjects([]);
+        setGrades([]);
         setTasks([]);
+        setNotes([]);
         setDecks([]);
         setFlashcards([]);
         setSessions([]);
@@ -200,6 +244,7 @@ export const App: React.FC = () => {
         setBackups([]);
         setTemplates([]);
         setDemoRequests([]);
+        setPayments([]);
         syncedThemeOnBootRef.current = false;
       }
       setIsAuthLoading(false);
@@ -208,7 +253,7 @@ export const App: React.FC = () => {
     return () => unsub();
   }, []);
 
-  // Ensure verified profile + handle Spotify callback + pending demo code activation
+  // Ensure verified profile + handle ?admin=demo-requests / ?admin=payments routing + pending demo code activation
   useEffect(() => {
     if (!firebaseUser || !firebaseUser.emailVerified) {
       setProfile(null);
@@ -220,19 +265,39 @@ export const App: React.FC = () => {
 
     (async () => {
       try {
-        if (window.location.search.includes('code=')) {
-          await handleSpotifyCallback(firebaseUser.uid).catch((err) => {
-            console.error('Spotify callback error:', err);
-          });
-        }
-
         const ensured = await dbService.ensureProfile(firebaseUser);
         if (cancelled || !ensured) return;
 
         setProfile(ensured);
-        if (!syncedThemeOnBootRef.current && ensured.themePreference) {
-          setTheme(ensured.themePreference);
+        if (!syncedThemeOnBootRef.current) {
+          const explicitLocal = (() => {
+            try {
+              return localStorage.getItem(THEME_STORAGE_KEY);
+            } catch {
+              return null;
+            }
+          })();
+          if (explicitLocal === 'dark' || explicitLocal === 'light') {
+            setTheme(explicitLocal);
+          } else {
+            setTheme('light');
+          }
           syncedThemeOnBootRef.current = true;
+        }
+
+        // Route directly to admin console if arriving via ?admin=demo-requests or ?admin=payments link
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const adminParam = params.get('admin');
+          if ((adminParam === 'demo-requests' || adminParam === 'payments') && ensured.role === 'ADMIN') {
+            setInitialAdminTab(adminParam === 'payments' ? 'payments' : 'demo');
+            setActiveView('admin');
+            params.delete('admin');
+            const nextQuery = params.toString();
+            window.history.replaceState({}, '', `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`);
+          }
+        } catch {
+          // ignore
         }
 
         const codeToActivate = pendingDemoCodeRef.current;
@@ -273,7 +338,9 @@ export const App: React.FC = () => {
         setProfile(updated);
       }),
       dbService.subscribeSubjects(profile.userId, setSubjects),
+      dbService.subscribeGrades(profile.userId, setGrades),
       dbService.subscribeTasks(profile.userId, setTasks),
+      dbService.subscribeStudyNotes(profile.userId, setNotes),
       dbService.subscribeDecks(profile.userId, setDecks),
       dbService.subscribeFlashcards(profile.userId, setFlashcards),
       dbService.subscribeStudySessions(profile.userId, setSessions),
@@ -285,8 +352,10 @@ export const App: React.FC = () => {
 
     if (profile.role === 'ADMIN') {
       unsubs.push(dbService.subscribeDemoRequests(setDemoRequests));
+      unsubs.push(dbService.subscribeAllPayments(setPayments));
     } else {
       setDemoRequests([]);
+      unsubs.push(dbService.subscribeUserPayments(profile.userId, setPayments));
     }
 
     return () => {
@@ -309,7 +378,9 @@ export const App: React.FC = () => {
       if (updated) {
         setFirebaseUser({ ...updated } as FirebaseUser);
         if (!updated.emailVerified) {
-          setVerificationMsg('Votre adresse n’apparaît pas encore vérifiée. Cliquez sur le lien reçu par e-mail puis réessayez.');
+          setVerificationMsg(
+            'Votre adresse n’apparaît pas encore vérifiée. Cliquez sur le lien reçu par e-mail puis réessayez.'
+          );
         }
       }
     } catch {
@@ -341,10 +412,12 @@ export const App: React.FC = () => {
 
   const handleExportJson = useCallback(() => {
     const payload = {
-      version: 1,
+      version: 2,
       exportedAt: Date.now(),
       subjects: subjects.map(({ userId: _u, ...rest }) => rest),
+      grades: grades.map(({ userId: _u, ...rest }) => rest),
       tasks: tasks.map(({ userId: _u, ...rest }) => rest),
+      studyNotes: notes.map(({ userId: _u, ...rest }) => rest),
       flashcardDecks: decks.map(({ userId: _u, ...rest }) => rest),
       flashcards: flashcards.map(({ userId: _u, ...rest }) => rest),
       studySessions: sessions.map(({ userId: _u, ...rest }) => rest),
@@ -359,20 +432,35 @@ export const App: React.FC = () => {
     a.remove();
     URL.revokeObjectURL(url);
     showBanner('ok', 'Export JSON complet téléchargé.');
-  }, [subjects, tasks, decks, flashcards, sessions, showBanner]);
+  }, [subjects, grades, tasks, notes, decks, flashcards, sessions, showBanner]);
 
-  const activeNavMeta = useMemo(
-    () => NAV_ITEMS.find((item) => item.id === activeView) || NAV_ITEMS[0],
-    [activeView]
+  const pendingDemoCount = useMemo(
+    () => demoRequests.filter((r) => r.status === 'PENDING').length,
+    [demoRequests]
   );
 
-  // Loading state
+  const pendingPaymentCount = useMemo(
+    () => payments.filter((p) => p.status === 'PENDING_VERIFICATION').length,
+    [payments]
+  );
+
+  const pendingAdminCount = pendingDemoCount + pendingPaymentCount;
+
+  const visibleNavItems = useMemo(() => {
+    return BASE_NAV_ITEMS.filter((item) => !item.adminOnly || profile?.role === 'ADMIN');
+  }, [profile?.role]);
+
+  const activeNavMeta = useMemo(
+    () => visibleNavItems.find((item) => item.id === activeView) || visibleNavItems[0],
+    [activeView, visibleNavItems]
+  );
+
   if (isAuthLoading || (firebaseUser?.emailVerified && isProfileLoading && !profile)) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center p-6">
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <Loader2 size={24} className="animate-spin text-indigo-600 dark:text-indigo-400" />
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+          <Loader2 size={24} className="animate-spin text-[var(--accent)]" />
+          <p className="text-xs font-medium text-[var(--text-muted)]">
             Chargement de votre espace EVO STUDY…
           </p>
         </div>
@@ -380,7 +468,6 @@ export const App: React.FC = () => {
     );
   }
 
-  // Unauthenticated -> Landing + Login / SignUp / Demo Request / Activation
   if (!firebaseUser) {
     return (
       <ErrorBoundary>
@@ -394,23 +481,22 @@ export const App: React.FC = () => {
     );
   }
 
-  // Email verification gate (strict — zero bypasses)
   if (!firebaseUser.emailVerified) {
     return (
       <ErrorBoundary>
-        <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 sm:p-8 space-y-5">
+        <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-[var(--surface)] border border-[var(--border)] rounded-lg p-6 sm:p-8 space-y-5">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-md bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-900 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+              <div className="w-10 h-10 rounded-md bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-[var(--accent)] shrink-0">
                 <Mail size={18} />
               </div>
               <div className="space-y-1">
-                <h1 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                <h1 className="font-display text-lg font-bold text-[var(--text)]">
                   Vérifiez votre adresse e-mail
                 </h1>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
                   Un lien de confirmation a été envoyé à{' '}
-                  <span className="font-mono font-medium text-slate-900 dark:text-slate-200">
+                  <span className="font-mono font-medium text-[var(--text)]">
                     {firebaseUser.email}
                   </span>
                   . Activez votre compte depuis ce message pour accéder à votre espace d’étude.
@@ -419,7 +505,7 @@ export const App: React.FC = () => {
             </div>
 
             {verificationMsg && (
-              <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300">
+              <div className="p-3 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] text-xs text-[var(--text)]">
                 {verificationMsg}
               </div>
             )}
@@ -429,7 +515,7 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={handleReloadVerification}
                 disabled={isReloadingVerification}
-                className="w-full py-2.5 px-4 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-md text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <RefreshCw size={14} className={isReloadingVerification ? 'animate-spin' : ''} />
                 J’ai vérifié mon e-mail
@@ -439,7 +525,7 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={handleResendVerification}
                 disabled={isResendingVerification}
-                className="w-full py-2.5 px-4 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-md text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-muted)] disabled:opacity-50 transition-colors cursor-pointer"
               >
                 {isResendingVerification ? 'Envoi en cours…' : 'Renvoyer l’e-mail de vérification'}
               </button>
@@ -447,7 +533,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="w-full py-2 px-4 rounded-md text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                className="w-full py-2 px-4 rounded-md text-xs font-medium text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <LogOut size={14} /> Se déconnecter
               </button>
@@ -460,18 +546,19 @@ export const App: React.FC = () => {
 
   if (!profile) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4">
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-[var(--surface)] border border-[var(--border)] rounded-lg p-6 space-y-4">
           <div className="flex items-start gap-2.5 text-red-600 dark:text-red-400">
             <AlertCircle size={18} className="shrink-0 mt-0.5" />
             <p className="text-xs leading-relaxed">
-              {banner?.text || 'Impossible de charger votre profil Firestore. Vérifiez les règles de sécurité et votre connexion.'}
+              {banner?.text ||
+                'Impossible de charger votre profil Firestore. Vérifiez les règles de sécurité et votre connexion.'}
             </p>
           </div>
           <button
             type="button"
             onClick={handleLogout}
-            className="px-4 py-2 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="px-4 py-2 rounded-md text-xs font-medium border border-[var(--border)] hover:bg-[var(--surface-muted)] cursor-pointer"
           >
             Retour à la connexion
           </button>
@@ -484,16 +571,17 @@ export const App: React.FC = () => {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] flex">
+      <MusicPlayerProvider>
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex">
         {/* Desktop Collapsible Sidebar */}
         <aside
-          className={`hidden md:flex flex-col shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 h-screen transition-all duration-150 ${
+          className={`hidden md:flex flex-col shrink-0 border-r border-[var(--border)] bg-[var(--surface)] sticky top-0 h-screen transition-all duration-150 ${
             sidebarCollapsed ? 'w-16' : 'w-64'
           }`}
         >
-          <div className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <div className="h-14 px-4 border-b border-[var(--border)] flex items-center justify-between">
             {!sidebarCollapsed && (
-              <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              <span className="font-display text-base font-bold tracking-tight text-[var(--text)]">
                 EVO STUDY
               </span>
             )}
@@ -502,42 +590,53 @@ export const App: React.FC = () => {
               onClick={() => setSidebarCollapsed((c) => !c)}
               title={sidebarCollapsed ? 'Déplier le menu' : 'Réduire le menu'}
               aria-label={sidebarCollapsed ? 'Déplier le menu' : 'Réduire le menu'}
-              className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+              className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] cursor-pointer"
             >
               {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
             </button>
           </div>
 
           <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeView === item.id;
+              const showBadge = item.id === 'admin' && pendingAdminCount > 0;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveView(item.id)}
+                  onClick={() => {
+                    if (item.id === 'planning') setCatchUpPlanningOpen(false);
+                    setActiveView(item.id);
+                  }}
                   title={sidebarCollapsed ? item.label : undefined}
-                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)] border border-[var(--accent-border)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] border border-transparent'
                   } ${sidebarCollapsed ? 'justify-center px-0' : ''}`}
                 >
-                  <Icon size={16} className="shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon size={16} className="shrink-0" />
+                    {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                  </span>
+                  {!sidebarCollapsed && showBadge && (
+                    <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent)] text-white shrink-0">
+                      {pendingAdminCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+          <div className="p-3 border-t border-[var(--border)] space-y-2">
             {!sidebarCollapsed && (
-              <div className="px-2 py-1.5 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+              <div className="px-2 py-1.5 rounded-md bg-[var(--surface-muted)] border border-[var(--border)]">
+                <p className="text-xs font-semibold text-[var(--text)] truncate">
                   {profile.fullName}
                 </p>
-                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                <p className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums mt-0.5">
                   {ROLE_LABELS[profile.role]} · {profile.xp} XP
                 </p>
               </div>
@@ -546,7 +645,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={handleLogout}
               title="Se déconnecter"
-              className={`w-full flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-700 dark:hover:text-red-300 transition-colors cursor-pointer ${
+              className={`w-full flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium text-[var(--text-muted)] hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-700 dark:hover:text-red-300 transition-colors cursor-pointer ${
                 sidebarCollapsed ? 'justify-center px-0' : ''
               }`}
             >
@@ -559,47 +658,53 @@ export const App: React.FC = () => {
         {/* Mobile Drawer */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 md:hidden flex">
-            <div
-              className="fixed inset-0 bg-slate-950/50"
-              onClick={() => setMobileMenuOpen(false)}
-            />
-            <aside className="relative w-72 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-full">
-              <div className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <span className="font-display text-base font-bold">EVO STUDY</span>
+            <div className="fixed inset-0 bg-black/45" onClick={() => setMobileMenuOpen(false)} />
+            <aside className="relative w-72 max-w-[85vw] bg-[var(--surface)] border-r border-[var(--border)] flex flex-col h-full">
+              <div className="h-14 px-4 border-b border-[var(--border)] flex items-center justify-between">
+                <span className="font-display text-base font-bold text-[var(--text)]">EVO STUDY</span>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
                   aria-label="Fermer le menu"
-                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                  className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                 >
                   <X size={18} />
                 </button>
               </div>
               <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-                {NAV_ITEMS.map((item) => {
+                {visibleNavItems.map((item) => {
                   const Icon = item.icon;
                   const isActive = activeView === item.id;
+                  const showBadge = item.id === 'admin' && pendingAdminCount > 0;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => {
+                        if (item.id === 'planning') setCatchUpPlanningOpen(false);
                         setActiveView(item.id);
                         setMobileMenuOpen(false);
                       }}
-                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-xs font-medium cursor-pointer ${
+                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-md text-xs font-medium cursor-pointer ${
                         isActive
-                          ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent'
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)] border border-[var(--accent-border)]'
+                          : 'text-[var(--text-muted)] hover:bg-[var(--surface-muted)] border border-transparent'
                       }`}
                     >
-                      <Icon size={16} />
-                      <span>{item.label}</span>
+                      <span className="flex items-center gap-3">
+                        <Icon size={16} />
+                        <span>{item.label}</span>
+                      </span>
+                      {showBadge && (
+                        <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent)] text-white">
+                          {pendingAdminCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </nav>
-              <div className="p-3 border-t border-slate-200 dark:border-slate-800">
+              <div className="p-3 border-t border-[var(--border)]">
                 <button
                   type="button"
                   onClick={handleLogout}
@@ -615,18 +720,18 @@ export const App: React.FC = () => {
         {/* Main Workspace Column */}
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Top Workspace Bar */}
-          <header className="h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 z-30 flex items-center justify-between gap-3">
+          <header className="h-14 px-4 sm:px-6 border-b border-[var(--border)] bg-[var(--surface)] sticky top-0 z-30 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Ouvrir la navigation"
-                className="md:hidden p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                className="md:hidden p-1.5 rounded-md border border-[var(--border)] text-[var(--text)] cursor-pointer"
               >
                 <Menu size={16} />
               </button>
               <div className="min-w-0">
-                <h1 className="font-display text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                <h1 className="font-display text-sm sm:text-base font-semibold text-[var(--text)] truncate">
                   {activeNavMeta.label}
                 </h1>
               </div>
@@ -636,11 +741,11 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCommandOpen(true)}
-                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
               >
                 <Search size={13} />
                 <span className="hidden sm:inline">Rechercher…</span>
-                <span className="hidden lg:inline font-mono text-[10px] px-1 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500">
+                <span className="hidden lg:inline font-mono text-[10px] px-1 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)]">
                   Ctrl+K
                 </span>
               </button>
@@ -649,23 +754,27 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={handleToggleTheme}
                 aria-label="Changer de thème"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--border)] text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-muted)] transition-colors cursor-pointer"
               >
                 {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
                 <span className="hidden sm:inline">{theme === 'dark' ? 'Clair' : 'Sombre'}</span>
               </button>
 
-              <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-slate-200 dark:border-slate-800 text-xs">
-                <span className="font-medium text-slate-800 dark:text-slate-200 truncate max-w-[140px]">
+              <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-[var(--border)] text-xs">
+                <span className="font-medium text-[var(--text)] truncate max-w-[140px]">
                   {profile.fullName}
                 </span>
-                <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                  {profile.plan === 'PREMIUM_DEMO' && demoCountdown
-                    ? `Démo ${demoCountdown}`
+                <button
+                  type="button"
+                  onClick={() => setActiveView(profile.role === 'ADMIN' ? 'admin' : 'settings')}
+                  className="font-mono text-[11px] px-2 py-0.5 rounded bg-[var(--surface-muted)] border border-[var(--border)] text-[var(--text)] hover:opacity-85 cursor-pointer"
+                >
+                  {profile.role === 'ADMIN'
+                    ? 'Admin'
                     : profile.plan === 'PREMIUM'
-                    ? 'Premium'
-                    : 'Gratuit'}
-                </span>
+                    ? 'Soutien actif'
+                    : 'Accès libre'}
+                </button>
               </div>
             </div>
           </header>
@@ -703,17 +812,42 @@ export const App: React.FC = () => {
             {activeView === 'dashboard' && (
               <DashboardView
                 profile={profile}
+                theme={theme}
                 subjects={subjects}
+                grades={grades}
                 tasks={tasks}
+                notes={notes}
                 flashcards={flashcards}
                 sessions={sessions}
                 leaderboard={leaderboard}
                 externalStartTrigger={startTimerSignal}
                 onNavigate={setActiveView}
+                onOpenNewGrade={() => {
+                  setActiveView('grades');
+                  setNewGradeSignal((n) => n + 1);
+                }}
                 onOpenNewTask={() => {
                   setActiveView('projects');
                   setNewTaskSignal((n) => n + 1);
                 }}
+                onOpenNewNote={() => {
+                  setActiveView('flashcards');
+                  setNewNoteSignal((n) => n + 1);
+                }}
+              />
+            )}
+
+            {activeView === 'grades' && (
+              <GradesView
+                profile={profile}
+                subjects={subjects}
+                grades={grades}
+                selectedSubjectFilter={selectedSubjectFilter}
+                onSubjectFilterChange={setSelectedSubjectFilter}
+                externalNewGradeSignal={newGradeSignal}
+                onUpgradeBilling={() => setActiveView('billing')}
+                onRequestDemo={() => setDemoModalOpen(true)}
+                onActivateCode={() => setActiveView('billing')}
               />
             )}
 
@@ -730,75 +864,178 @@ export const App: React.FC = () => {
               />
             )}
 
+            {activeView === 'planning' && (
+              <PlanningView
+                profile={profile}
+                subjects={subjects}
+                grades={grades}
+                tasks={tasks}
+                flashcards={flashcards}
+                initialCatchUpOpen={catchUpPlanningOpen}
+                onUpgradeBilling={() => setActiveView('billing')}
+                onRequestDemo={() => setDemoModalOpen(true)}
+                onActivateCode={() => setActiveView('billing')}
+              />
+            )}
+
             {activeView === 'flashcards' && (
               <FlashcardsView
                 profile={profile}
                 subjects={subjects}
+                notes={notes}
                 decks={decks}
                 flashcards={flashcards}
+                externalNewNoteSignal={newNoteSignal}
+                onUpgradeBilling={() => setActiveView('billing')}
+                onRequestDemo={() => setDemoModalOpen(true)}
+                onActivateCode={() => setActiveView('billing')}
               />
             )}
 
             {activeView === 'stats' && (
               <StatsView
+                profile={profile}
                 subjects={subjects}
+                grades={grades}
+                flashcards={flashcards}
                 sessions={sessions}
                 tasks={tasks}
                 logs={logs}
+                onUpgradeBilling={() => setActiveView('billing')}
+                onRequestDemo={() => setDemoModalOpen(true)}
+                onActivateCode={() => setActiveView('billing')}
               />
             )}
 
-            {activeView === 'leaderboard' && (
-              <LeaderboardView profile={profile} entries={leaderboard} />
-            )}
+            {activeView === 'leaderboard' && <LeaderboardView profile={profile} entries={leaderboard} />}
 
             {activeView === 'history' && (
               <HistoryView
                 profile={profile}
                 subjects={subjects}
+                grades={grades}
                 tasks={tasks}
+                notes={notes}
                 decks={decks}
                 flashcards={flashcards}
                 sessions={sessions}
                 logs={logs}
                 backups={backups}
+                onUpgradeBilling={() => setActiveView('billing')}
+                onRequestDemo={() => setDemoModalOpen(true)}
+                onActivateCode={() => setActiveView('billing')}
+              />
+            )}
+
+            {activeView === 'customization' && (
+              <CustomizationView
+                profile={profile}
+                onUpgradeBilling={() => setActiveView('billing')}
+                onRequestDemo={() => setDemoModalOpen(true)}
+                onActivateCode={() => setActiveView('billing')}
+              />
+            )}
+
+            {activeView === 'billing' && (
+              <BillingView
+                profile={profile}
+                payments={payments}
+                onActivateDemoCode={async (code) => {
+                  const exp = await dbService.activateDemoCode(profile, code);
+                  showBanner(
+                    'ok',
+                    `Accès Démo Premium activé jusqu’au ${new Date(exp).toLocaleDateString('fr-FR')}.`
+                  );
+                }}
+                onOpenDemoRequest={() => setDemoModalOpen(true)}
+                onNavigate={setActiveView}
               />
             )}
 
             {activeView === 'settings' && (
               <SettingsView
+                mode="settings"
                 profile={profile}
                 theme={theme}
                 onToggleTheme={handleToggleTheme}
                 templates={templates}
                 demoRequests={demoRequests}
+                payments={payments}
+                onOpenAdmin={() => setActiveView('admin')}
+                onNavigate={setActiveView}
+              />
+            )}
+
+            {activeView === 'admin' && (
+              <SettingsView
+                mode="admin"
+                profile={profile}
+                theme={theme}
+                onToggleTheme={handleToggleTheme}
+                templates={templates}
+                demoRequests={demoRequests}
+                payments={payments}
+                initialAdminTab={initialAdminTab}
+                onNavigate={setActiveView}
               />
             )}
           </main>
+          <MiniMusicPlayer />
         </div>
 
         <CommandPalette
           isOpen={commandOpen}
           onClose={() => setCommandOpen(false)}
+          isAdmin={profile.role === 'ADMIN'}
+          hasPremium={true}
           theme={theme}
           subjects={subjects}
           tasks={tasks}
           decks={decks}
           onNavigate={setActiveView}
           onSelectSubjectFilter={setSelectedSubjectFilter}
+          onOpenNewGrade={() => {
+            setActiveView('grades');
+            setNewGradeSignal((n) => n + 1);
+          }}
           onOpenNewTask={() => {
             setActiveView('projects');
             setNewTaskSignal((n) => n + 1);
+          }}
+          onOpenNewNote={() => {
+            setActiveView('flashcards');
+            setNewNoteSignal((n) => n + 1);
           }}
           onStartFocusTimer={() => {
             setActiveView('dashboard');
             setStartTimerSignal((n) => n + 1);
           }}
+          onOpenCatchUpPlanning={() => {
+            setCatchUpPlanningOpen(true);
+            setActiveView('planning');
+          }}
+          onOpenPrintableReport={() => {
+            setPrintableReportOpen(true);
+          }}
           onToggleTheme={handleToggleTheme}
           onExportJson={handleExportJson}
           onLogout={handleLogout}
         />
+
+        <DemoRequestModal isOpen={demoModalOpen} onClose={() => setDemoModalOpen(false)} />
+
+        {printableReportOpen && (
+          <PrintableReportModal
+            profile={profile}
+            subjects={subjects}
+            grades={grades}
+            tasks={tasks}
+            sessions={sessions}
+            onClose={() => setPrintableReportOpen(false)}
+          />
+        )}
       </div>
+      </MusicPlayerProvider>
     </ErrorBoundary>
   );
 };
