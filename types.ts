@@ -5,6 +5,7 @@ export type ThemePreference = 'light' | 'dark';
 
 export type WorkspaceView =
   | 'dashboard'
+  | 'features'
   | 'grades'
   | 'projects'
   | 'planning'
@@ -443,6 +444,76 @@ export interface ExtendedUiPrefs {
   anonymousLeaderboard: boolean;
 }
 
+export type FeedbackCategory = 'SUGGESTION' | 'BUG' | 'QUESTION' | 'OTHER';
+export type FeedbackStatus = 'OPEN' | 'IN_REVIEW' | 'RESOLVED';
+
+export interface UserFeedback {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  category: FeedbackCategory;
+  subject: string;
+  message: string;
+  status: FeedbackStatus;
+  adminNote: string | null;
+  createdAt: number;
+}
+
+export type StudyMethodId = 'pomodoro_25_5' | 'method_52_17' | 'deep_90_15' | 'leitner_srs';
+
+export interface SpacedReviewPlan {
+  id: string;
+  subjectName: string;
+  topic: string;
+  startDate: string; // YYYY-MM-DD
+  doneOffsets: number[]; // e.g. [1, 3, 7, 14, 30]
+}
+
+export interface WeeklyTemplateSlot {
+  id: string;
+  dayIndex: number; // 0 = Lundi .. 6 = Dimanche
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  category: 'COURSE' | 'REVISION' | 'SPORT' | 'REST';
+  label: string;
+}
+
+export interface MockExamRecord {
+  id: string;
+  subjectName: string;
+  title: string;
+  date: string;
+  durationMinutes: number;
+  score: number;
+  maxScore: number;
+  mistakes: string;
+}
+
+export interface ChapterSessionPlan {
+  id: string;
+  subjectId: string;
+  chapterTitle: string;
+  plannedDate: string;
+  durationMinutes: number;
+  done: boolean;
+}
+
+export interface IntensiveRevisionWeek {
+  id: string;
+  examTitle: string;
+  examDate: string;
+  subjectNames: string[];
+  slots: Array<{
+    id: string;
+    date: string;
+    subjectName: string;
+    focus: string;
+    minutes: number;
+    done: boolean;
+  }>;
+}
+
 export interface WorkspaceExtensionsData {
   version: number;
   archivedSubjectIds: string[];
@@ -452,12 +523,14 @@ export interface WorkspaceExtensionsData {
   exemptGradeIds: string[];
   gradeTags: Record<string, 'ORAL' | 'MOCK_EXAM' | ''>;
   periodTargets: Record<string, number>;
+  archivedPeriods: string[];
   taskSubtasks: Record<string, TaskSubtask[]>;
   taskRecurrence: Record<string, TaskRecurrence>;
   taskEnergy: Record<string, TaskEnergyLevel>;
   taskChapterMap: Record<string, string>;
   pinnedNoteIds: string[];
   reviewedTodayNotes: Record<string, string>;
+  noteCondensedVersions: Record<string, string>;
   scratchpadText: string;
   sessionJournalNotes: Record<string, string>;
   formulas: FormulaItem[];
@@ -476,6 +549,14 @@ export interface WorkspaceExtensionsData {
     count: number;
     totalSeconds: number;
   };
+  favoriteFeatureIds: string[];
+  recentFeatureIds: string[];
+  activeStudyMethod: StudyMethodId;
+  spacedReviews: SpacedReviewPlan[];
+  weeklyTemplateSlots: WeeklyTemplateSlot[];
+  mockExamsLog: MockExamRecord[];
+  chapterSessionPlans: ChapterSessionPlan[];
+  intensiveWeeks: IntensiveRevisionWeek[];
   uiPrefs: ExtendedUiPrefs;
 }
 

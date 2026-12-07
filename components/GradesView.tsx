@@ -78,6 +78,7 @@ export const GradesView: React.FC<GradesViewProps> = ({
   const custom = useMemo(() => mergeCustomization(profile.customization), [profile.customization]);
   const { ext, updateExt } = useWorkspaceExtensions(profile.userId);
   const [periodFilter, setPeriodFilter] = useState<string>('ALL');
+  const [showArchivedPeriods, setShowArchivedPeriods] = useState(false);
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
@@ -969,8 +970,14 @@ export const GradesView: React.FC<GradesViewProps> = ({
             </div>
           </section>
 
-          {/* Per-Period Targets & Semester Comparison */}
-          {periodComparison.length > 0 && (
+          {/* Per-Period Targets & Semester Comparison + Archiving (#30) */}
+          {periodComparison.length > 0 && (() => {
+            const archivedPeriodSet = new Set(ext.archivedPeriods);
+            const archivedCount = periodComparison.filter((p) => archivedPeriodSet.has(p.period)).length;
+            const visiblePeriods = showArchivedPeriods
+              ? periodComparison
+              : periodComparison.filter((p) => !archivedPeriodSet.has(p.period));
+            return (
             <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -978,23 +985,56 @@ export const GradesView: React.FC<GradesViewProps> = ({
                     Comparaison par période & Objectifs (/20)
                   </h3>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Définissez une moyenne cible spécifique pour chaque trimestre ou semestre
+                    Définissez une moyenne cible spécifique ou archivez les périodes clôturées
                   </p>
                 </div>
+                {archivedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedPeriods((v) => !v)}
+                    className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--bg)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    {showArchivedPeriods
+                      ? `Masquer archivées (${archivedCount})`
+                      : `Voir archivées (${archivedCount})`}
+                  </button>
+                )}
               </div>
+              {visiblePeriods.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Toutes les périodes actuelles sont archivées.
+                </p>
+              ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {periodComparison.map((item) => {
+                {visiblePeriods.map((item) => {
                   const delta = item.avg !== null ? item.avg - item.target : null;
+                  const isArchived = archivedPeriodSet.has(item.period);
                   return (
                     <div
                       key={item.period}
                       className="p-3.5 rounded-md border border-[var(--border)] bg-[var(--bg)] space-y-2 text-xs"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-[var(--text)]">{item.period}</span>
-                        <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
-                          {item.count} note{item.count > 1 ? 's' : ''}
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--text)] truncate">{item.period}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                            {item.count} note{item.count > 1 ? 's' : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateExt((prev) => ({
+                                ...prev,
+                                archivedPeriods: isArchived
+                                  ? prev.archivedPeriods.filter((p) => p !== item.period)
+                                  : [...prev.archivedPeriods, item.period],
+                              }))
+                            }
+                            className="text-[10px] text-[var(--accent)] hover:underline cursor-pointer"
+                          >
+                            {isArchived ? 'Restaurer' : 'Archiver'}
+                          </button>
+                        </div>
                       </div>
                       <div className="flex items-baseline justify-between">
                         <span className="font-mono tabular-nums text-base font-bold text-[var(--text)]">
@@ -1033,8 +1073,10 @@ export const GradesView: React.FC<GradesViewProps> = ({
                   );
                 })}
               </div>
+              )}
             </section>
-          )}
+            );
+          })()}
 
           {/* Charts & Grade Simulator */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

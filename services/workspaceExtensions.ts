@@ -40,12 +40,14 @@ export function createDefaultExtensionsData(): WorkspaceExtensionsData {
     exemptGradeIds: [],
     gradeTags: {},
     periodTargets: {},
+    archivedPeriods: [],
     taskSubtasks: {},
     taskRecurrence: {},
     taskEnergy: {},
     taskChapterMap: {},
     pinnedNoteIds: [],
     reviewedTodayNotes: {},
+    noteCondensedVersions: {},
     scratchpadText: '',
     sessionJournalNotes: {},
     formulas: [],
@@ -64,6 +66,14 @@ export function createDefaultExtensionsData(): WorkspaceExtensionsData {
       count: 0,
       totalSeconds: 0,
     },
+    favoriteFeatureIds: ['f-05', 'f-11', 'f-19', 'f-37', 'f-45', 'f-69'],
+    recentFeatureIds: [],
+    activeStudyMethod: 'pomodoro_25_5',
+    spacedReviews: [],
+    weeklyTemplateSlots: [],
+    mockExamsLog: [],
+    chapterSessionPlans: [],
+    intensiveWeeks: [],
     uiPrefs: { ...DEFAULT_UI_PREFS },
   };
 }
@@ -82,6 +92,7 @@ function mergeExtensions(raw: Partial<WorkspaceExtensionsData> | null | undefine
     exemptGradeIds: Array.isArray(raw.exemptGradeIds) ? raw.exemptGradeIds : [],
     gradeTags: raw.gradeTags && typeof raw.gradeTags === 'object' ? raw.gradeTags : {},
     periodTargets: raw.periodTargets && typeof raw.periodTargets === 'object' ? raw.periodTargets : {},
+    archivedPeriods: Array.isArray(raw.archivedPeriods) ? raw.archivedPeriods : [],
     taskSubtasks: raw.taskSubtasks && typeof raw.taskSubtasks === 'object' ? raw.taskSubtasks : {},
     taskRecurrence: raw.taskRecurrence && typeof raw.taskRecurrence === 'object' ? raw.taskRecurrence : {},
     taskEnergy: raw.taskEnergy && typeof raw.taskEnergy === 'object' ? raw.taskEnergy : {},
@@ -89,6 +100,8 @@ function mergeExtensions(raw: Partial<WorkspaceExtensionsData> | null | undefine
     pinnedNoteIds: Array.isArray(raw.pinnedNoteIds) ? raw.pinnedNoteIds : [],
     reviewedTodayNotes:
       raw.reviewedTodayNotes && typeof raw.reviewedTodayNotes === 'object' ? raw.reviewedTodayNotes : {},
+    noteCondensedVersions:
+      raw.noteCondensedVersions && typeof raw.noteCondensedVersions === 'object' ? raw.noteCondensedVersions : {},
     scratchpadText: typeof raw.scratchpadText === 'string' ? raw.scratchpadText : '',
     sessionJournalNotes:
       raw.sessionJournalNotes && typeof raw.sessionJournalNotes === 'object' ? raw.sessionJournalNotes : {},
@@ -109,6 +122,19 @@ function mergeExtensions(raw: Partial<WorkspaceExtensionsData> | null | undefine
             totalSeconds: Number(raw.exerciseStats.totalSeconds || 0),
           }
         : base.exerciseStats,
+    favoriteFeatureIds: Array.isArray(raw.favoriteFeatureIds) ? raw.favoriteFeatureIds : base.favoriteFeatureIds,
+    recentFeatureIds: Array.isArray(raw.recentFeatureIds) ? raw.recentFeatureIds : [],
+    activeStudyMethod:
+      raw.activeStudyMethod === 'method_52_17' ||
+      raw.activeStudyMethod === 'deep_90_15' ||
+      raw.activeStudyMethod === 'leitner_srs'
+        ? raw.activeStudyMethod
+        : 'pomodoro_25_5',
+    spacedReviews: Array.isArray(raw.spacedReviews) ? raw.spacedReviews : [],
+    weeklyTemplateSlots: Array.isArray(raw.weeklyTemplateSlots) ? raw.weeklyTemplateSlots : [],
+    mockExamsLog: Array.isArray(raw.mockExamsLog) ? raw.mockExamsLog : [],
+    chapterSessionPlans: Array.isArray(raw.chapterSessionPlans) ? raw.chapterSessionPlans : [],
+    intensiveWeeks: Array.isArray(raw.intensiveWeeks) ? raw.intensiveWeeks : [],
     uiPrefs: {
       ...DEFAULT_UI_PREFS,
       ...(raw.uiPrefs && typeof raw.uiPrefs === 'object' ? raw.uiPrefs : {}),
@@ -201,6 +227,16 @@ export function useWorkspaceExtensions(userId: string) {
         vocabItems: [...prev.vocabItems, ...(incoming.vocabItems || [])].slice(0, 500),
         readingItems: [...prev.readingItems, ...(incoming.readingItems || [])].slice(0, 150),
         examPreps: [...prev.examPreps, ...(incoming.examPreps || [])].slice(0, 100),
+        archivedPeriods: Array.from(new Set([...prev.archivedPeriods, ...(incoming.archivedPeriods || [])])),
+        noteCondensedVersions: { ...prev.noteCondensedVersions, ...(incoming.noteCondensedVersions || {}) },
+        favoriteFeatureIds: Array.from(
+          new Set([...prev.favoriteFeatureIds, ...(incoming.favoriteFeatureIds || [])])
+        ),
+        spacedReviews: [...prev.spacedReviews, ...(incoming.spacedReviews || [])].slice(0, 150),
+        weeklyTemplateSlots: [...prev.weeklyTemplateSlots, ...(incoming.weeklyTemplateSlots || [])].slice(0, 100),
+        mockExamsLog: [...prev.mockExamsLog, ...(incoming.mockExamsLog || [])].slice(0, 150),
+        chapterSessionPlans: [...prev.chapterSessionPlans, ...(incoming.chapterSessionPlans || [])].slice(0, 200),
+        intensiveWeeks: [...prev.intensiveWeeks, ...(incoming.intensiveWeeks || [])].slice(0, 30),
         uiPrefs: { ...prev.uiPrefs, ...(incoming.uiPrefs || {}) },
       }));
     },

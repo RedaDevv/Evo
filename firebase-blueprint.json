@@ -249,6 +249,23 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["authorId", "authorName", "title", "category", "description", "isPublic", "moderationStatus", "subjectPreset", "tasksPreset", "createdAt"]
+    },
+    "Feedback": {
+      "title": "Feedback",
+      "description": "User suggestions, bug reports, questions and admin resolution notes",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["SUGGESTION", "BUG", "QUESTION", "OTHER"] },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 8, "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["OPEN", "IN_REVIEW", "RESOLVED"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userEmail", "userName", "category", "subject", "message", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -307,6 +324,10 @@
     "/templates/{templateId}": {
       "schema": "Template",
       "description": "Clonable study project templates"
+    },
+    "/feedback/{feedbackId}": {
+      "schema": "Feedback",
+      "description": "User suggestions, bug reports and support messages"
     }
   }
 }

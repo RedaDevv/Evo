@@ -25,7 +25,9 @@ import {
   Wrench,
   FileText,
   Clock,
+  Compass,
 } from 'lucide-react';
+import { FEATURES_CATALOG } from '../services/featuresCatalog';
 import {
   FlashcardDeck,
   StudyNote,
@@ -55,6 +57,7 @@ interface CommandPaletteProps {
   onExportJson: () => void;
   onOpenPrintableReport?: () => void;
   onOpenCatchUpPlanning?: () => void;
+  onOpenFeature?: (featureId: string) => void;
   onLogout: () => void;
 }
 
@@ -89,6 +92,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onExportJson,
   onOpenPrintableReport,
   onOpenCatchUpPlanning,
+  onOpenFeature,
   onLogout,
 }) => {
   const [query, setQuery] = useState('');
@@ -132,6 +136,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         meta: 'Vue principale et minuteur Focus autonome',
         icon: <LayoutDashboard size={15} />,
         onSelect: () => onNavigate('dashboard'),
+      },
+      {
+        id: 'nav-features',
+        group: 'Navigation',
+        label: 'Features (100 outils & workflows)',
+        meta: 'Catalogue complet filtrable par catégorie, favoris et récents',
+        icon: <Compass size={15} />,
+        onSelect: () => onNavigate('features'),
       },
       {
         id: 'nav-grades',
@@ -383,9 +395,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     ];
 
+    const featureItems: PaletteItem[] = FEATURES_CATALOG.map((f) => ({
+      id: `feat-${f.id}`,
+      group: 'Features (100)',
+      label: `#${f.number} · ${f.title}`,
+      meta: `${f.summary} (${f.tags.join(', ')})`,
+      icon: <Compass size={15} />,
+      onSelect: () => {
+        if (onOpenFeature) onOpenFeature(f.id);
+        else onNavigate('features');
+      },
+    }));
+
     const all = [
       ...actions,
       ...pages,
+      ...featureItems,
       ...toolShortcuts,
       ...subjectItems,
       ...taskItems,
@@ -419,6 +444,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onExportJson,
     onOpenPrintableReport,
     onOpenCatchUpPlanning,
+    onOpenFeature,
     onLogout,
   ]);
 

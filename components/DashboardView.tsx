@@ -13,6 +13,7 @@ import {
   Trash2,
   Undo2,
   Sparkles,
+  Compass,
 } from 'lucide-react';
 import {
   AmbientSoundKind,
@@ -32,6 +33,7 @@ import { dbService } from '../services/database';
 import { focusAudioEngine } from '../services/audioEngine';
 import { isPremiumActive, mergeCustomization } from '../services/planFeatures';
 import { useWorkspaceExtensions } from '../services/workspaceExtensions';
+import { getFeatureById } from '../services/featuresCatalog';
 import { PremiumBadge } from './PremiumGate';
 import { SpotifyFocusBlock } from './Focus/SpotifyFocusBlock';
 import { MusicPlayerPanel } from './Focus/MusicPlayerPanel';
@@ -52,6 +54,7 @@ interface DashboardViewProps {
   onOpenNewGrade: () => void;
   onOpenNewTask: () => void;
   onOpenNewNote: () => void;
+  onOpenFeature?: (featureId: string) => void;
 }
 
 type LocalTimerMode = StudySessionMode | 'DEEP_90' | 'STOPWATCH';
@@ -110,6 +113,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenNewGrade,
   onOpenNewTask,
   onOpenNewNote,
+  onOpenFeature,
 }) => {
   const hasPremium = isPremiumActive(profile);
   const custom = useMemo(() => mergeCustomization(profile.customization), [profile.customization]);
@@ -1149,6 +1153,53 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
               </div>
             ))}
+          </div>
+        </section>
+      )}
+
+      {/* Lanceur rapide de features (#93) */}
+      {!ext.uiPrefs.essentialMode && ext.favoriteFeatureIds.length > 0 && (
+        <section className="p-6 sm:p-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Compass size={15} className="text-[var(--accent)]" />
+              <h2 className="font-display text-base font-semibold text-[var(--text)]">
+                Lanceur rapide de features
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('features')}
+              className="text-xs text-[var(--accent)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              Explorer les 100 features <ArrowRight size={12} />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {ext.favoriteFeatureIds.slice(0, 6).map((fid) => {
+              const feat = getFeatureById(fid);
+              if (!feat) return null;
+              return (
+                <button
+                  key={fid}
+                  type="button"
+                  onClick={() =>
+                    onOpenFeature ? onOpenFeature(feat.id) : onNavigate(feat.targetView)
+                  }
+                  className="px-3.5 py-2.5 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-left transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[var(--text)] truncate">
+                      <span className="font-mono text-[11px] text-[var(--text-muted)] mr-1.5">
+                        #{feat.number}
+                      </span>
+                      {feat.title}
+                    </p>
+                  </div>
+                  <ArrowRight size={12} className="text-[var(--text-muted)] shrink-0" />
+                </button>
+              );
+            })}
           </div>
         </section>
       )}

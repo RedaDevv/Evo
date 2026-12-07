@@ -303,6 +303,20 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidFeedback(data) {
+      return data.keys().hasAll(['userId', 'userEmail', 'userName', 'category', 'subject', 'message', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'userEmail', 'userName', 'category', 'subject', 'message', 'status', 'adminNote', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isValidString(data.userEmail, 3, 200) &&
+        isValidString(data.userName, 1, 120) &&
+        data.category in ['SUGGESTION', 'BUG', 'QUESTION', 'OTHER'] &&
+        isValidString(data.subject, 2, 160) &&
+        isValidString(data.message, 8, 3000) &&
+        data.status in ['OPEN', 'IN_REVIEW', 'RESOLVED'] &&
+        isOptionalString(data, 'adminNote', 500) &&
+        data.createdAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /profiles/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -612,6 +626,27 @@ service cloud.firestore {
            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'isPublic', 'subjectPreset', 'tasksPreset']))
         );
       allow delete: if isValidId(templateId) && isVerified() && (existing().authorId == request.auth.uid || isModerator());
+    }
+
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(feedbackId) &&
+        isVerified() &&
+        isValidFeedback(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().userEmail == request.auth.token.email &&
+        incoming().status == 'OPEN' &&
+        (!('adminNote' in incoming()) || incoming().adminNote == null) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(feedbackId) &&
+        isAdmin() &&
+        isValidFeedback(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote']);
+      allow delete: if isValidId(feedbackId) && isAdmin();
     }
 
     // Legacy one-time task migration read access

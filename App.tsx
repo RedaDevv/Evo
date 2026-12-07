@@ -29,6 +29,7 @@ import {
   Wrench,
   ArrowUp,
   WifiOff,
+  Compass,
 } from 'lucide-react';
 import { auth, isFirebaseConfigured } from './firebase';
 import { dbService } from './services/database';
@@ -50,6 +51,7 @@ import {
   StudyTemplate,
   Subject,
   ThemePreference,
+  UserFeedback,
   WorkspaceView,
 } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -70,6 +72,7 @@ import { CustomizationView } from './components/CustomizationView';
 import { BillingView } from './components/BillingView';
 import { PrintableReportModal } from './components/PrintableReportModal';
 import { SettingsView } from './components/SettingsView';
+import { FeaturesView } from './components/FeaturesView';
 import { MusicPlayerProvider } from './components/Focus/MusicPlayerContext';
 import { MiniMusicPlayer } from './components/Focus/MiniMusicPlayer';
 
@@ -82,6 +85,7 @@ interface NavItem {
 
 const BASE_NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
+  { id: 'features', label: 'Features (100)', icon: Compass },
   { id: 'grades', label: 'Notes & Moyennes', icon: GraduationCap },
   { id: 'projects', label: 'Devoirs & Matières', icon: FolderKanban },
   { id: 'planning', label: 'Planning Algo & IA', icon: CalendarClock },
@@ -151,15 +155,17 @@ export const App: React.FC = () => {
   const [templates, setTemplates] = useState<StudyTemplate[]>([]);
   const [demoRequests, setDemoRequests] = useState<DemoRequest[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [feedbackItems, setFeedbackItems] = useState<UserFeedback[]>([]);
 
   // Cross-view triggers & filters
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState('');
+  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [newGradeSignal, setNewGradeSignal] = useState(0);
   const [newTaskSignal, setNewTaskSignal] = useState(0);
   const [newNoteSignal, setNewNoteSignal] = useState(0);
   const [startTimerSignal, setStartTimerSignal] = useState(0);
   const [catchUpPlanningOpen, setCatchUpPlanningOpen] = useState(false);
-  const [initialAdminTab, setInitialAdminTab] = useState<'demo' | 'payments' | 'rbac'>('demo');
+  const [initialAdminTab, setInitialAdminTab] = useState<'demo' | 'payments' | 'feedback' | 'rbac'>('demo');
   const [demoModalOpen, setDemoModalOpen] = useState(false);
   const [printableReportOpen, setPrintableReportOpen] = useState(false);
 
@@ -275,6 +281,7 @@ export const App: React.FC = () => {
         setTemplates([]);
         setDemoRequests([]);
         setPayments([]);
+        setFeedbackItems([]);
         syncedThemeOnBootRef.current = false;
       }
       setIsAuthLoading(false);
@@ -383,8 +390,10 @@ export const App: React.FC = () => {
     if (profile.role === 'ADMIN') {
       unsubs.push(dbService.subscribeDemoRequests(setDemoRequests));
       unsubs.push(dbService.subscribeAllPayments(setPayments));
+      unsubs.push(dbService.subscribeAllFeedback(setFeedbackItems));
     } else {
       setDemoRequests([]);
+      setFeedbackItems([]);
       unsubs.push(dbService.subscribeUserPayments(profile.userId, setPayments));
     }
 
@@ -475,7 +484,17 @@ export const App: React.FC = () => {
     [payments]
   );
 
-  const pendingAdminCount = pendingDemoCount + pendingPaymentCount;
+  const openFeedbackCount = useMemo(
+    () => feedbackItems.filter((f) => f.status === 'OPEN').length,
+    [feedbackItems]
+  );
+
+  const pendingAdminCount = pendingDemoCount + pendingPaymentCount + openFeedbackCount;
+
+  const handleOpenFeature = useCallback((featureId: string) => {
+    setSelectedFeatureId(featureId);
+    setActiveView('features');
+  }, []);
 
   const visibleNavItems = useMemo(() => {
     return BASE_NAV_ITEMS.filter((item) => !item.adminOnly || profile?.role === 'ADMIN');
@@ -873,6 +892,29 @@ export const App: React.FC = () => {
                   setActiveView('flashcards');
                   setNewNoteSignal((n) => n + 1);
                 }}
+                onOpenFeature={handleOpenFeature}
+              />
+            )}
+
+            {activeView === 'features' && (
+              <FeaturesView
+                profile={profile}
+                subjects={subjects}
+                grades={grades}
+                tasks={tasks}
+                notes={notes}
+                decks={decks}
+                flashcards={flashcards}
+                sessions={sessions}
+                backups={backups}
+                initialFeatureId={selectedFeatureId}
+                onClearInitialFeature={() => setSelectedFeatureId(null)}
+                onNavigate={setActiveView}
+                onOpenPrintableReport={() => setPrintableReportOpen(true)}
+                onOpenCatchUpPlanning={() => {
+                  setCatchUpPlanningOpen(true);
+                  setActiveView('planning');
+                }}
               />
             )}
 
@@ -1013,6 +1055,7 @@ export const App: React.FC = () => {
                 templates={templates}
                 demoRequests={demoRequests}
                 payments={payments}
+                feedbackItems={feedbackItems}
                 onOpenAdmin={() => setActiveView('admin')}
                 onNavigate={setActiveView}
               />
@@ -1027,6 +1070,7 @@ export const App: React.FC = () => {
                 templates={templates}
                 demoRequests={demoRequests}
                 payments={payments}
+                feedbackItems={feedbackItems}
                 initialAdminTab={initialAdminTab}
                 onNavigate={setActiveView}
               />
@@ -1100,6 +1144,7 @@ export const App: React.FC = () => {
           onOpenPrintableReport={() => {
             setPrintableReportOpen(true);
           }}
+          onOpenFeature={handleOpenFeature}
           onToggleTheme={handleToggleTheme}
           onExportJson={handleExportJson}
           onLogout={handleLogout}

@@ -81,6 +81,8 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   const [noteSubjectFilter, setNoteSubjectFilter] = useState('');
   const [readingNote, setReadingNote] = useState<StudyNote | null>(null);
   const [fullScreenReading, setFullScreenReading] = useState(false);
+  const [showKeyPoints, setShowKeyPoints] = useState(false);
+  const [condensedOpen, setCondensedOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [editingNote, setEditingNote] = useState<StudyNote | null>(null);
   const [noteTitle, setNoteTitle] = useState('');
@@ -1280,6 +1282,95 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                         </button>
                       ))}
                     </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                        <span>
+                          Fraîcheur :{' '}
+                          {ext.reviewedTodayNotes[readingNote.id]
+                            ? `Relue le ${ext.reviewedTodayNotes[readingNote.id]}`
+                            : 'Non marquée comme relue récemment'}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setShowKeyPoints((v) => !v)}
+                            className="text-[var(--accent)] hover:underline cursor-pointer"
+                          >
+                            {showKeyPoints ? 'Masquer points clés' : 'Points clés'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCondensedOpen((v) => !v)}
+                            className="text-[var(--accent)] hover:underline cursor-pointer"
+                          >
+                            {condensedOpen ? 'Masquer condensé' : 'Version condensée'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {showKeyPoints && (() => {
+                        const pts = readingNote.content
+                          .split('\n')
+                          .map((l) => l.trim())
+                          .filter((l) => l.startsWith('#') || l.startsWith('- ') || l.startsWith('* ') || /^\d+\./.test(l) || l.includes('='))
+                          .slice(0, 12);
+                        const fallbackPts = readingNote.content.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 6);
+                        const list = pts.length > 0 ? pts : fallbackPts;
+                        return (
+                          <div className="p-3.5 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] space-y-1.5 text-xs">
+                            <p className="font-semibold text-[var(--text)]">Points clés avant contrôle ({list.length})</p>
+                            <ul className="list-disc pl-4 space-y-1 text-[var(--text-secondary)]">
+                              {list.map((p, i) => (
+                                <li key={i}>{p}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        );
+                      })()}
+
+                      {condensedOpen && (
+                        <div className="p-3.5 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] space-y-2 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-[var(--text)]">Version condensée express</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const autoMemo = readingNote.content
+                                  .split('\n')
+                                  .map((l) => l.trim())
+                                  .filter(Boolean)
+                                  .slice(0, 5)
+                                  .join('\n');
+                                updateExt((prev) => ({
+                                  ...prev,
+                                  noteCondensedVersions: {
+                                    ...prev.noteCondensedVersions,
+                                    [readingNote.id]: autoMemo,
+                                  },
+                                }));
+                              }}
+                              className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                            >
+                              Extraire les premières lignes
+                            </button>
+                          </div>
+                          <textarea
+                            rows={3}
+                            value={ext.noteCondensedVersions[readingNote.id] || ''}
+                            onChange={(e) =>
+                              updateExt((prev) => ({
+                                ...prev,
+                                noteCondensedVersions: {
+                                  ...prev.noteCondensedVersions,
+                                  [readingNote.id]: e.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="Synthèse ultra-courte pour relecture rapide avant examen..."
+                            className="w-full px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)]"
+                          />
+                        </div>
+                      )}
 
                     <div className="text-sm text-[var(--text)] leading-relaxed">
                       {renderFormattedText(readingNote.content)}

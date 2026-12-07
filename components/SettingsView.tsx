@@ -28,11 +28,14 @@ import {
 import {
   DemoRequest,
   DemoRequestStatus,
+  FeedbackCategory,
+  FeedbackStatus,
   PaymentRecord,
   PaymentStatus,
   Profile,
   StudyTemplate,
   ThemePreference,
+  UserFeedback,
   UserPlan,
   UserRole,
   WorkspaceView,
@@ -63,7 +66,8 @@ interface SettingsViewProps {
   templates: StudyTemplate[];
   demoRequests: DemoRequest[];
   payments?: PaymentRecord[];
-  initialAdminTab?: 'demo' | 'payments' | 'rbac';
+  feedbackItems?: UserFeedback[];
+  initialAdminTab?: 'demo' | 'payments' | 'feedback' | 'rbac';
   onOpenAdmin?: () => void;
   onNavigate?: (view: WorkspaceView) => void;
 }
@@ -88,6 +92,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   templates,
   demoRequests,
   payments = [],
+  feedbackItems = [],
   initialAdminTab = 'demo',
   onOpenAdmin,
   onNavigate,
@@ -99,7 +104,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Admin state
-  const [adminTab, setAdminTab] = useState<'demo' | 'payments' | 'rbac'>(initialAdminTab);
+  const [adminTab, setAdminTab] = useState<'demo' | 'payments' | 'feedback' | 'rbac'>(initialAdminTab);
   const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
   const [loadingProfiles, setLoadingProfiles] = useState(false);
   const [reqFilter, setReqFilter] = useState<'ALL' | DemoRequestStatus>('ALL');
@@ -112,6 +117,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentStatus>('ALL');
   const [rejectingPayId, setRejectingPayId] = useState<string | null>(null);
   const [rejectPayReason, setRejectPayReason] = useState('');
+
+  // Admin Feedback inbox state
+  const [feedbackFilter, setFeedbackFilter] = useState<'ALL' | FeedbackStatus>('ALL');
+  const [feedbackNoteDrafts, setFeedbackNoteDrafts] = useState<Record<string, string>>({});
 
   // Personal AI Key state (multi-provider, stored locally in browser localStorage)
   const initialAiSettings = useMemo(() => getUserAiSettings(), []);
@@ -227,24 +236,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setFbSending(true);
     setFbFeedback(null);
     try {
-      const res = await submitUserFeedback({
-        category: fbCategory,
+      await dbService.createFeedback(profile, {
+        category: fbCategory as FeedbackCategory,
         subject: fbSubject.trim(),
         message: fbMessage.trim(),
       });
+      let mailRes: { sent: boolean; mailtoHref: string } = { sent: false, mailtoHref: '' };
+      try {
+        mailRes = await submitUserFeedback({
+          category: fbCategory,
+          subject: fbSubject.trim(),
+          message: fbMessage.trim(),
+        });
+      } catch {
+        // Non-blocking: feedback is safely persisted in Firestore
+      }
       setFbSubject('');
       setFbMessage('');
       setFbFeedback({
         type: 'ok',
-        text: res.sent
-          ? 'Message transmis avec succès à l’équipe EVO STUDY. Merci pour votre retour.'
-          : 'Message enregistré. Vous pouvez aussi l’envoyer directement via votre client e-mail ci-dessous.',
-        mailtoHref: res.mailtoHref,
+        text: mailRes.sent
+          ? 'Message enregistré et transmis par e-mail à l’équipe EVO STUDY. Merci pour votre retour.'
+          : 'Retour enregistré dans la base EVO STUDY pour traitement par l’administrateur.',
+        mailtoHref: mailRes.mailtoHref || undefined,
       });
     } catch (err: any) {
       setFbFeedback({
         type: 'err',
-        text: err?.message || 'Impossible d’envoyer votre message pour le moment.',
+        text: err?.message || 'Impossible d’enregistrer votre message pour le moment.',
       });
     } finally {
       setFbSending(false);
@@ -270,6 +289,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const pendingPaymentCount = useMemo(
     () => payments.filter((p) => p.status === 'PENDING_VERIFICATION').length,
     [payments]
+  );
+  const openFeedbackCount = useMemo(
+    () => feedbackItems.filter((f) => f.status === 'OPEN').length,
+    [feedbackItems]
   );
 
   useEffect(() => {
@@ -1096,6 +1119,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </form>
             </div>
           </section>
+
+          {/* Mentions Légales, Confidentialité & CGU (#96) */}
+          <section className="p-6 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-4">
+            <div className="border-b border-[var(--border-subtle)] pb-3">
+              <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                Mentions légales, Confidentialité &amp; Conditions d’utilisation
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Engagements transparents sur vos données d’étude et l’usage gratuit de la plateforme.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-[var(--text-secondary)] leading-relaxed">
+              <div className="p-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] space-y-1.5">
+                <p className="font-semibold text-[var(--text-primary)]">1. Éditeur &amp; Accès gratuit</p>
+                <p>
+                  EVO STUDY est un espace de travail académique accessible gratuitement sans publicité ni revente de données. Les contributions en MAD restent strictement volontaires.
+                </p>
+              </div>
+              <div className="p-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] space-y-1.5">
+                <p className="font-semibold text-[var(--text-primary)]">2. Cloisonnement &amp; RGPD</p>
+                <p>
+                  Vos collections Firestore sont isolées par votre identifiant unique vérifié (Firebase Auth). Vous pouvez exporter toutes vos données en JSON/CSV ou demander leur suppression à tout moment.
+                </p>
+              </div>
+              <div className="p-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] space-y-1.5">
+                <p className="font-semibold text-[var(--text-primary)]">3. Clés API &amp; Audio local</p>
+                <p>
+                  Vos clés API personnelles et fichiers musicaux importés restent stockés uniquement dans votre navigateur (localStorage / IndexedDB) et ne sont jamais enregistrés dans Firestore.
+                </p>
+              </div>
+            </div>
+          </section>
         </>
       )}
 
@@ -1136,6 +1191,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }`}
               >
                 Paiements MAD ({pendingPaymentCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdminTab('feedback')}
+                className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+                  adminTab === 'feedback'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                }`}
+              >
+                Retours &amp; Suggestions ({openFeedbackCount})
               </button>
               <button
                 type="button"
@@ -1474,6 +1540,111 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </section>
           )}
+
+          {/* Feedback & Suggestions Inbox (#99) */}
+          {adminTab === 'feedback' && (() => {
+            const filteredFb =
+              feedbackFilter === 'ALL'
+                ? feedbackItems
+                : feedbackItems.filter((f) => f.status === feedbackFilter);
+            return (
+              <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+                <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                      Retours, Suggestions &amp; Bugs ({feedbackItems.length})
+                    </h3>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Messages envoyés depuis Paramètres ou le catalogue Features.
+                    </p>
+                  </div>
+                  <select
+                    value={feedbackFilter}
+                    onChange={(e) => setFeedbackFilter(e.target.value as 'ALL' | FeedbackStatus)}
+                    className="px-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+                  >
+                    <option value="ALL">Tous statuts</option>
+                    <option value="OPEN">Ouverts (OPEN)</option>
+                    <option value="IN_REVIEW">En cours (IN_REVIEW)</option>
+                    <option value="RESOLVED">Résolus (RESOLVED)</option>
+                  </select>
+                </div>
+
+                {filteredFb.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                    Aucun retour enregistré pour ce filtre.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {filteredFb.map((fb) => {
+                      const noteVal = feedbackNoteDrafts[fb.id] ?? (fb.adminNote || '');
+                      return (
+                        <div key={fb.id} className="p-5 space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                                  {fb.category}
+                                </span>
+                                <span className="font-semibold text-sm text-[var(--text-primary)]">
+                                  {fb.subject}
+                                </span>
+                              </div>
+                              <p className="text-[var(--text-secondary)] mt-1">
+                                {fb.userName} ({fb.userEmail}) ·{' '}
+                                <span className="font-mono tabular-nums">
+                                  {new Date(fb.createdAt).toLocaleString('fr-FR')}
+                                </span>
+                              </p>
+                            </div>
+                            <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)]">
+                              {fb.status}
+                            </span>
+                          </div>
+
+                          <p className="text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap bg-[var(--bg-elevated)] p-3 rounded border border-[var(--border-subtle)]">
+                            {fb.message}
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={noteVal}
+                              onChange={(e) =>
+                                setFeedbackNoteDrafts((prev) => ({ ...prev, [fb.id]: e.target.value }))
+                              }
+                              placeholder="Note interne administrateur (optionnel)…"
+                              className="flex-1 min-w-[200px] px-3 py-1.5 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await dbService.updateFeedbackStatus(profile.userId, fb.id, 'IN_REVIEW', noteVal);
+                                notify('ok', 'Retour marqué en cours de traitement.');
+                              }}
+                              className="px-3 py-1.5 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
+                            >
+                              En cours
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await dbService.updateFeedbackStatus(profile.userId, fb.id, 'RESOLVED', noteVal);
+                                notify('ok', 'Retour marqué comme résolu.');
+                              }}
+                              className="px-3 py-1.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white font-semibold cursor-pointer"
+                            >
+                              Résolu
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
 
           {/* RBAC User Management */}
           {adminTab === 'rbac' && (

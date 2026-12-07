@@ -36,6 +36,8 @@ import {
   AssessmentType,
   BackupRecord,
   DemoRequest,
+  FeedbackCategory,
+  FeedbackStatus,
   Flashcard,
   FlashcardDeck,
   GradeEntry,
@@ -57,6 +59,7 @@ import {
   TaskType,
   TemplateModerationStatus,
   ThemePreference,
+  UserFeedback,
   UserPlan,
   UserRole,
 } from '../types';
@@ -2454,6 +2457,101 @@ export const dbService = {
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `payments/${payment.id}`);
+    }
+  },
+
+  // ---------------- USER FEEDBACK & ADMIN INBOX ----------------
+  mapFeedback(id: string, data: Record<string, any>): UserFeedback {
+    return {
+      id,
+      userId: data.userId,
+      userEmail: data.userEmail,
+      userName: data.userName,
+      category: data.category || 'SUGGESTION',
+      subject: data.subject || '',
+      message: data.message || '',
+      status: data.status || 'OPEN',
+      adminNote: data.adminNote ?? null,
+      createdAt: toMillis(data.createdAt),
+    };
+  },
+
+  subscribeUserFeedback(userId: string, callback: (items: UserFeedback[]) => void) {
+    const q = query(collection(db, 'feedback'), where('userId', '==', userId), limit(30));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => this.mapFeedback(d.id, d.data()));
+        items.sort((a, b) => b.createdAt - a.createdAt);
+        callback(items);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'feedback')
+    );
+  },
+
+  subscribeAllFeedback(callback: (items: UserFeedback[]) => void) {
+    const q = query(collection(db, 'feedback'), orderBy('createdAt', 'desc'), limit(150));
+    return onSnapshot(
+      q,
+      (snap) => {
+        callback(snap.docs.map((d) => this.mapFeedback(d.id, d.data())));
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'feedback')
+    );
+  },
+
+  async createFeedback(
+    profile: Profile,
+    input: { category: FeedbackCategory; subject: string; message: string }
+  ): Promise<string | undefined> {
+    const ref = doc(collection(db, 'feedback'));
+    try {
+      await setDoc(ref, {
+        userId: profile.userId,
+        userEmail: profile.email,
+        userName: profile.fullName.trim().slice(0, 120) || 'Étudiant',
+        category: input.category,
+        subject: input.subject.trim().slice(0, 160),
+        message: input.message.trim().slice(0, 3000),
+        status: 'OPEN',
+        adminNote: null,
+        createdAt: serverTimestamp(),
+      });
+      await this.logActivity(
+        profile.userId,
+        'SUPPORT',
+        'FEEDBACK_SUBMITTED',
+        'feedback',
+        ref.id,
+        `Retour envoyé (${input.category}) : ${input.subject.trim().slice(0, 80)}`
+      );
+      return ref.id;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `feedback/${ref.id}`);
+    }
+  },
+
+  async updateFeedbackStatus(
+    adminUid: string,
+    feedbackId: string,
+    status: FeedbackStatus,
+    adminNote?: string | null
+  ) {
+    try {
+      await updateDoc(doc(db, 'feedback', feedbackId), {
+        status,
+        adminNote: adminNote?.trim() ? adminNote.trim().slice(0, 500) : null,
+      });
+      await this.logActivity(
+        adminUid,
+        'ADMIN',
+        'FEEDBACK_UPDATED',
+        'feedback',
+        feedbackId,
+        `Retour passé au statut ${status}`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `feedback/${feedbackId}`);
     }
   },
 };
